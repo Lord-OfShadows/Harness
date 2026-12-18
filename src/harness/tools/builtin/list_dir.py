@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from harness.tools.registry import Tool
 
@@ -15,6 +15,8 @@ class ListDirArgs(BaseModel):
     Decide whether to add a ``recursive`` / ``max_depth`` option, and whether hidden
     entries are shown.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     path: str = Field(default=".", description="Directory path, relative to the repository root.")
 

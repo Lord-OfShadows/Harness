@@ -37,7 +37,10 @@ class Tool[A: BaseModel](ABC):
     write it for the model."""
 
     args_model: type[A]
-    """Pydantic model describing the tool's arguments."""
+    """Pydantic model describing the tool's arguments. It must set
+    ``model_config = ConfigDict(extra="forbid")``: otherwise unknown keys, including
+    ``RAW_ARGUMENTS_KEY`` from unparseable JSON, are silently dropped, and a model whose
+    fields all have defaults validates a broken call as if it were valid."""
 
     def spec(self) -> ToolSpec:
         """Return the ``ToolSpec`` the model sees for this tool.
@@ -47,7 +50,8 @@ class Tool[A: BaseModel](ABC):
 
         Edge cases:
             - Pydantic's schema includes a ``title`` per field and may use ``$defs`` /
-              ``$ref`` for nested models. Gemini rejects some JSON Schema features.
+              ``$ref`` for nested models. ``extra="forbid"`` also adds
+              ``"additionalProperties": false``. Gemini rejects some JSON Schema features.
               Decide whether to strip or inline them here, or in the Gemini adapter.
         """
         raise NotImplementedError("TODO(Arjun): build ToolSpec from args_model")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from harness.tools.registry import Tool
 
@@ -15,6 +15,8 @@ class ReadFileArgs(BaseModel):
     Decide whether to add more fields, e.g. ``start_line`` / ``end_line`` so the model
     can read part of a large file instead of all of it.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     path: str = Field(description="File path, relative to the repository root.")
 

@@ -82,24 +82,73 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Why:** tool code stays plain Python that raises on failure. A single place guarantees the model always gets an answer it can react to. Catching unexpected exceptions too means one buggy tool cannot crash a whole run, and the log still shows the bug. The model gets a short message, not a traceback, to keep context small.
 - **Revised:** unexpected exceptions are caught and logged as well.
 
+## Core types (`harness/types.py`)
+
+### D-9: One flat `Message` with a `Literal` role, checked by a validator
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** a single `Message` class for every role. `role` is `Literal["system", "user", "assistant", "tool"]`. Fields only some roles use are optional, and a model validator enforces which role may use which: only assistants have `tool_calls`; only tool messages have `tool_call_id`, `name` and `is_error` (and must have the first two); system and user messages need `content`.
+- **Alternatives:** a discriminated union of one class per role; `role` as a plain `str` or a `StrEnum`.
+- **Why:** one class keeps the history a simple `list[Message]` and the adapters short, while the validator still rejects invalid combinations when a message is built. A `Literal` gives mypy checking and catches typos like `"asistant"` with no enum boilerplate. The cost is that mypy can't see per-role fields: `msg.tool_call_id` is `str | None` even on a tool message.
+
+### D-10: Message content and assistant replies
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** `content` is plain text (`str | None`). An assistant message may carry text *and* tool calls, or neither: an empty reply is allowed, and `ModelResponse.stop_reason` says why it is empty.
+- **Alternatives:** content as a list of parts (text, images); forbidding empty assistant messages.
+- **Why:** Harness only needs text now, and parts can be added later without changing how text messages look. Models often explain and call tools in the same reply. A blocked or cut-off reply can be empty, and the loop must still be able to record it.
+
+### D-11: Tool calls and results are matched by id *and* name
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** every `ToolCall` has an `id`, unique within a run. When the provider gives none (Gemini and Ollama may not), the adapter generates one with `uuid4().hex`. `ToolResult` carries `call_id` and repeats the tool's `name`. One tool message answers one call (`Message.from_tool_result`).
+- **Alternatives:** match by name only; match by position; one tool message holding all results of a reply.
+- **Why:** Gemini and Ollama match results by name, and other providers by id. An id is still needed to tell apart two calls to the same tool in one reply. One message per result keeps `Message` simple; the Gemini adapter groups consecutive tool messages into one turn.
+
+### D-12: Tool arguments are a parsed mapping; bad JSON becomes a validation error
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** `ToolCall.arguments` is a `Mapping[str, Any]`, already parsed. If the model sends arguments that are not valid JSON, the adapter does not fail the request: it stores the raw text under `RAW_ARGUMENTS_KEY` (`"_raw_arguments"`). Every tool's argument model sets `extra="forbid"`, so validation rejects it and the model gets an error result it can fix (D-8).
+- **Alternatives:** keep arguments as a raw JSON string; fail the whole request on bad JSON.
+- **Why:** both providers already send arguments as objects, so a string would only add parsing. One malformed call shouldn't end a run when the model can correct it. `extra="forbid"` is required: with Pydantic's default (`ignore`), the unknown key is dropped, and a model whose fields all have defaults (`list_dir`) would accept the broken call as if it were valid.
+- **Cost:** `extra="forbid"` adds `"additionalProperties": false` to each tool schema, which Gemini may reject. If it does, strip it when building the `ToolSpec`.
+
+### D-13: Tool failures are results with `is_error`; output is always text
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** a failed tool call is a normal `ToolResult` with `is_error=True` and the message in `output`. `output` is always a `str`. `ToolSpec.name` must match `^[a-z][a-z0-9_]{0,63}$`, and `parameters` is a JSON Schema object.
+- **Alternatives:** a separate `error` field; structured output (dicts).
+- **Why:** errors are returned to the model, never raised (D-8), so they need the same shape as results. Plain text is what the model sees anyway, is predictable, and is easy to truncate later (M7). The name pattern is a subset both Gemini and Ollama accept.
+
+### D-14: `Usage` uses `None` for "not reported" and supports `+`
+- **Status:** accepted
+- **Date:** 2026-12-18
+- **Decision:** `input_tokens`, `output_tokens` and `thinking_tokens`, each `int | None`. `None` means the provider did not report the count, which is different from `0`. `a + b` adds field by field: a known count plus an unknown one stays the known count, and the result is `None` only if both are unknown. `total_tokens` sums the known counts.
+- **Alternatives:** `0` for unknown; only input/output; a separate accumulator class.
+- **Why:** treating "unknown" as `0` would make the rate limiter under-count. With `None` it knows to use its estimate instead. Thinking tokens count against limits (Gemini reports them separately), so they are kept. `+` makes run totals a one-liner.
+
+### D-15: `ModelResponse` wraps an assistant `Message`, with a required `StopReason`
+- **Status:** accepted (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** `ModelResponse` has `message` (validated to be an assistant `Message`), a required `stop_reason: StopReason` (`END_TURN`, `TOOL_CALLS`, `MAX_TOKENS`, `BLOCKED`, `OTHER`), `usage`, and `raw`, the provider's original response, which is left out of `repr` and serialisation. `text` and `tool_calls` are shortcuts to the message.
+- **Alternatives:** separate `text` / `tool_calls` fields; the provider's raw stop-reason string; not keeping the raw response; a default stop reason.
+- **Why:** the loop appends `message` straight to the history, with its tool calls and `provider_data` intact. A fixed enum lets the M2 loop branch the same way for every provider, and `OTHER` plus `raw` covers values an adapter doesn't recognise. Keeping `raw` helps debugging without bloating traces. No default, so an adapter can't forget to set it and report a tool-call reply as `END_TURN`.
+- **Revised:** `stop_reason` made required (it defaulted to `END_TURN`).
+
+### D-16: All core types are frozen and reject unknown fields
+- **Status:** accepted (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** every type in `types.py` inherits `frozen=True, extra="forbid"`. Collections inside them are immutable types too: `tool_calls` is a `tuple`, and `arguments` and `provider_data` are `Mapping`s.
+- **Alternatives:** mutable models; frozen with `list` / `dict` fields; runtime read-only wrappers (`MappingProxyType`).
+- **Why:** the history is append-only, so nothing should edit a message after it's built, and unknown fields are more likely typos than data. `frozen=True` alone only stops reassignment: `msg.tool_calls.append(...)` would still work.
+- **Cost:** `Mapping` is only enforced by mypy. At runtime the value is still a `dict`. Read-only wrappers don't serialise cleanly with Pydantic, so this is accepted.
+- **Revised:** `list` / `dict` fields replaced with `tuple` / `Mapping`.
+
 ---
 
 ## Open: to decide (Arjun)
 
 Answer each in its own entry above when you decide. The docstrings in the code list the details.
-
-### M1: core types (`harness/types.py`)
-- Role type: `str`, `Literal` or `Enum`?
-- One flat `Message` or a discriminated union per role?
-- Content as `str`, or a list of parts?
-- Can one assistant message carry both text and tool calls?
-- Who generates tool-call ids when the provider doesn't?
-- How does a result carry the tool name (Gemini matches results by name)?
-- Tool arguments as a `dict` or a raw JSON string? What happens with invalid JSON?
-- How is an error represented in `ToolResult`?
-- Unknown usage: `0` or `None`? Does `Usage` support `+`?
-- Does `ModelResponse` wrap a `Message`? Stop reason as an enum or a raw string? Keep the raw provider response?
-- Frozen models or not?
 
 ### M1: model layer
 - Honour the server's `retry_after` even when it exceeds `max_delay`?
