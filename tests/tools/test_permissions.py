@@ -2,6 +2,11 @@
 
 import pytest
 
+from harness.tools.permissions import AutoApprover
+from harness.types import ToolCall
+
+CALL = ToolCall(id="c1", name="read_file", arguments={"path": "a.py"})
+
 
 def test_decide_returns_rule_verdict_for_known_tool() -> None:
     pytest.skip("TODO")
@@ -28,8 +33,8 @@ def test_rules_mapping_copied_so_later_changes_do_not_affect_policy() -> None:
 
 
 async def test_auto_approver_true_approves_every_call() -> None:
-    pytest.skip("TODO")
+    assert await AutoApprover(True).approve(CALL) is True
 
 
 async def test_auto_approver_false_refuses_every_call() -> None:
-    pytest.skip("TODO")
+    assert await AutoApprover(False).approve(CALL) is False

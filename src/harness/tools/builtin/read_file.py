@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from harness.errors import ToolError
+from harness.tools.builtin._paths import resolve_inside
 from harness.tools.registry import Tool
+
+MAX_FILE_BYTES = 1_000_000
+"""Bigger files are refused: they are rarely source code and would flood the context."""
 
 
 class ReadFileArgs(BaseModel):
-    """Arguments the model sends to ``read_file``.
-
-    Decide whether to add more fields, e.g. ``start_line`` / ``end_line`` so the model
-    can read part of a large file instead of all of it.
-    """
+    """Arguments the model sends to ``read_file``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -29,28 +31,29 @@ class ReadFileTool(Tool[ReadFileArgs]):
     args_model = ReadFileArgs
 
     def __init__(self, root: Path) -> None:
-        """Store the repository root. Every path is resolved against it.
-
-        Store it resolved (``root.resolve()``) so later containment checks compare
-        absolute, symlink-free paths.
-        """
-        raise NotImplementedError("TODO(Arjun): store the resolved root")
+        self.root = root.resolve()
 
     async def run(self, args: ReadFileArgs) -> str:
-        """Return the file's contents.
+        """Return the file's text.
 
-        Behaviour:
-            - Resolve ``root / args.path`` and check that the result is still inside
-              ``root``. ``../../etc/passwd``, an absolute path, or a symlink pointing
-              outside must all be refused.
-            - Return the text, decoded as UTF-8.
-
-        Edge cases (each raises ``ToolError`` with a message the model can act on):
-            - Path outside the repo.
-            - File does not exist, or is a directory (suggest ``list_dir``).
-            - Not valid UTF-8 (probably binary): refuse, or decode with replacement?
-            - Very large file: refuse above a size limit, or truncate and say so?
-
-        Reading a file blocks; for large files consider ``asyncio.to_thread``.
+        Raises:
+            ToolError: outside the repo, missing, a directory, larger than
+                ``MAX_FILE_BYTES``, or not UTF-8 text.
         """
-        raise NotImplementedError("TODO(Arjun): read the file safely")
+        return await asyncio.to_thread(self._read, args.path)
+
+    def _read(self, relative: str) -> str:
+        path = resolve_inside(self.root, relative)
+        if not path.exists():
+            raise ToolError(f"{relative!r} does not exist")
+        if path.is_dir():
+            raise ToolError(f"{relative!r} is a directory; use list_dir")
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            raise ToolError(
+                f"{relative!r} is {size:,} bytes, over the {MAX_FILE_BYTES:,}-byte limit"
+            )
+        try:
+            return path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ToolError(f"{relative!r} is not UTF-8 text (binary file?)") from None

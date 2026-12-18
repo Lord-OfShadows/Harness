@@ -14,6 +14,9 @@ _HARNESS_ENV_VARS = (
     "MODEL_PROVIDER",
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
+    "GEMINI_RPM",
+    "GEMINI_TPM",
+    "GEMINI_RPD",
     "OLLAMA_HOST",
     "OLLAMA_MODEL",
 )

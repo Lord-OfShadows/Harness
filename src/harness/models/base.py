@@ -53,3 +53,6 @@ class ModelClient(ABC):
             InvalidRequestError: the request itself is malformed or unsupported.
             QuotaExhaustedError: daily quota is used up.
         """
+
+    async def aclose(self) -> None:  # noqa: B027 (optional hook, not abstract)
+        """Release resources such as HTTP connections. Default: nothing to release."""

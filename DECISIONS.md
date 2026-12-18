@@ -178,6 +178,28 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 - **Alternatives:** reject multiple system messages; one turn per tool result; raise on blocked replies; Gemini's restricted `Schema` type.
 - **Why:** Gemini expects all results of one reply in a single turn and rejects turns with no parts. Sending back an id Gemini never issued could confuse its matching. Base64 keeps signatures safe through JSON traces. A blocked reply is something the loop should decide about (D-10), not a crash. Detecting daily quota stops pointless retries until midnight Pacific.
 
+### D-20: Ollama adapter, and retries without a rate limiter for local models
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** plain httpx to `/api/chat` with `stream: false`. Tool results carry `tool_name` (Ollama has no call ids), and call ids are generated locally. Arguments arrive as an object; a JSON string is parsed too, and anything unparseable goes under `RAW_ARGUMENTS_KEY` (D-12). `done_reason` `length` → `MAX_TOKENS`. Errors: timeouts, connection refused and other transport failures → `ModelTimeoutError` (retryable, D-3); 404 → `InvalidRequestError` with an "is the model pulled?" hint; other 4xx → `InvalidRequestError`; 5xx → `ServerError`. `RateLimitedClient` accepts `limiter=None`, and `harness chat` gives Ollama retries only. `ModelClient` gained a default no-op `aclose()` so the CLI can always close its client.
+- **Alternatives:** the `ollama` Python SDK; a rate limiter with huge limits for Ollama; no retries for Ollama.
+- **Why:** raw HTTP shows the exact JSON on the wire (the reason for this adapter's design). A local server has no quota to protect, but a model loading on first use can still drop or time out a request.
+- **Cost:** with Ollama not running, a turn takes about 15 s of retries before the error appears.
+
+### D-21: `harness chat` settings and behaviour
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** Gemini limits come from `GEMINI_RPM` / `GEMINI_TPM` / `GEMINI_RPD`, defaulting to 10 / 250,000 / 250. `.env` is searched from the current directory upwards. Input is read with a plain blocking `input()`. A failed turn is printed and dropped from the history; blocked and cut-off replies are labelled; token totals are printed on exit.
+- **Alternatives:** hard-coded limits; `asyncio.to_thread(input)`.
+- **Why:** free-tier limits differ per model and change often, so they belong in config, with low defaults that fail safe. Nothing else runs while waiting for the user, so blocking is harmless, and it lets Ctrl-C work: a thread blocked in `input()` keeps the process alive after Ctrl-C until Enter is pressed.
+
+### D-22: `read_file` and `list_dir` behaviour
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** both resolve paths through one helper that refuses absolute paths and anything that resolves outside the repo root (`..`, symlinks). `read_file` returns the whole file, refusing files over 1 MB and files that aren't UTF-8. `list_dir` is non-recursive, sorted, marks directories with `/`, hides cache and dependency directories (`.git`, `.venv`, `__pycache__`, `node_modules`, tool caches) but shows other dotfiles, says "(empty directory)" when empty, and lists at most 500 entries. File work runs in `asyncio.to_thread`.
+- **Alternatives:** line ranges for `read_file`; truncating big files; recursive listing; honouring `.gitignore`.
+- **Why:** containment is the security boundary, so it lives in one tested place, and `resolve()` follows symlinks before the check. An empty result can confuse a model, so the empty case is spelled out. Line ranges and output truncation are better decided with context management (M7), once real runs show what big files cost.
+
 ---
 
 ## Open: to decide (Arjun)
@@ -194,5 +216,3 @@ Answer each in its own entry above when you decide. The docstrings in the code l
 - Default decision for tools without a rule: `ASK` or `DENY`?
 - Do rules look at arguments (e.g. deny reading `.env`)?
 - Where is long tool output truncated: in the registry, or in context management (M7)?
-- `read_file`: line ranges? Size limit? Non-UTF-8 files?
-- `list_dir`: recursion? Hidden and noise directories? Empty-directory output?

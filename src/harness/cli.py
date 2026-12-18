@@ -1,7 +1,8 @@
 """Command-line entry point: ``harness chat`` and ``harness run``.
 
-Argument parsing, logging setup and error-to-exit-code mapping are wired up here.
-Building the client, the chat loop, rendering events and the stdin approver are stubs.
+Argument parsing, logging setup, error-to-exit-code mapping, building the client and
+the chat REPL are implemented. Rendering events and the stdin approver are stubs until
+the event fields are decided.
 
 The CLI is one of two front-ends over the agent core (the API in M10 is the other). It
 owns everything terminal-related: printing events and asking the user for approval.
@@ -13,17 +14,17 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
 
 from harness.agent.events import Event
 from harness.config import Settings, load_settings
-from harness.errors import ConfigError, HarnessError
+from harness.errors import ConfigError, HarnessError, ModelError
 from harness.models.base import ModelClient
 from harness.tools.permissions import PermissionPolicy
 from harness.tools.registry import ToolRegistry
-from harness.types import ToolCall
+from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
 
 log = logging.getLogger(__name__)
 
@@ -33,50 +34,105 @@ EXIT_CONFIG = 2
 
 
 def build_client(settings: Settings) -> ModelClient:
-    """Construct the ModelClient selected by ``settings.provider``.
+    """The client for ``settings.provider``, wrapped with retries (D-3).
 
-    Args:
-        settings: Validated settings; the selected provider's fields are guaranteed
-            non-``None`` by ``load_settings``.
-
-    Returns:
-        A ready-to-use client: ``GeminiClient`` or ``OllamaClient``, wrapped in
-        ``RateLimitedClient`` with limits suited to the provider (Gemini free-tier limits
-        are tight; Ollama runs locally, so do you need a limiter at all?).
-
-    Edge cases:
-        - Import adapters inside the branch if you want ``harness --help`` to stay fast
-          and to avoid importing google-genai when using Ollama.
-        - mypy cannot see that ``load_settings`` checked for ``None``; narrow explicitly.
-
-    Raises:
-        ConfigError: for a provider value it does not know (defensive; should not happen).
+    Gemini also gets the free-tier rate limiter (D-18). Ollama runs locally with no
+    quota, so it gets retries only. Adapters are imported inside each branch so
+    ``harness --help`` stays fast and Ollama users never import google-genai.
     """
-    raise NotImplementedError("TODO(Arjun): build the client for settings.provider")
+    from harness.models.ratelimit import RateLimitedClient, RateLimiter
+    from harness.models.retry import RetryPolicy
+
+    policy = RetryPolicy()
+    if settings.provider == "gemini":
+        from harness.models.gemini import GeminiClient
+
+        if settings.gemini_api_key is None or settings.gemini_model is None:
+            raise ConfigError("provider=gemini needs GEMINI_API_KEY and GEMINI_MODEL")
+        limiter = RateLimiter(settings.gemini_rpm, settings.gemini_tpm, settings.gemini_rpd)
+        gemini = GeminiClient(settings.gemini_api_key, settings.gemini_model)
+        return RateLimitedClient(gemini, limiter, policy)
+    if settings.provider == "ollama":
+        from harness.models.ollama import OllamaClient
+
+        if settings.ollama_model is None:
+            raise ConfigError("provider=ollama needs OLLAMA_MODEL")
+        ollama = OllamaClient(settings.ollama_host, settings.ollama_model)
+        return RateLimitedClient(ollama, None, policy)
+    raise ConfigError(f"unknown provider {settings.provider!r}")
 
 
-async def run_chat(client: ModelClient) -> None:
-    """Interactive REPL: chat with the model until the user quits.
+QUIT_COMMANDS = {"/exit", "/quit"}
 
-    Behaviour:
-        - Keep a ``list[Message]`` history. On each turn read a line from stdin, append a
-          user Message, call ``client.generate(history)``, print the reply, append the
-          assistant Message, and accumulate ``Usage`` for a running total.
-        - The API is stateless: the *whole* history is sent every turn.
-        - No tools in Milestone 1: call ``generate`` without tools.
+ReadFn = Callable[[str], str]
 
-    Edge cases:
-        - Empty input line: skip it, do not send it.
-        - ``/exit``, ``/quit``, EOF (Ctrl-Z/Ctrl-D) or Ctrl-C: exit cleanly, print the
-          session's total token usage.
-        - ``input()`` blocks the event loop; consider ``await asyncio.to_thread(input, "> ")``.
-        - If ``generate`` raises a ``ModelError`` (after retries), print it and keep
-          the session going. Do not append the failed user turn twice on the next try.
 
-    Raises:
-        Nothing on normal exit. Unexpected (non-Harness) exceptions propagate.
+async def run_chat(
+    client: ModelClient,
+    *,
+    read: ReadFn = input,
+    out: TextIO | None = None,
+) -> None:
+    """Chat with the model until ``/exit``, ``/quit``, EOF or Ctrl-C, then print the
+    session's token usage.
+
+    The whole history is sent every turn (the API is stateless). No tools in M1. A
+    ``ModelError`` is printed and the failed user turn is dropped, so the session goes
+    on. ``read`` and ``out`` are injectable for tests.
     """
-    raise NotImplementedError("TODO(Arjun): implement the chat REPL")
+    stream = out if out is not None else sys.stdout
+    history: list[Message] = []
+    total = Usage()
+    print(f"Chatting with {client.name}. /exit to quit.", file=stream)
+    try:
+        while True:
+            try:
+                line = read("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print(file=stream)
+                break
+            if not line:
+                continue
+            if line in QUIT_COMMANDS:
+                break
+            history.append(Message(role="user", content=line))
+            try:
+                response = await client.generate(history)
+            except ModelError as exc:
+                history.pop()
+                print(f"error: {exc}", file=stream)
+                continue
+            history.append(response.message)
+            total = total + response.usage
+            print(_format_reply(response), file=stream)
+    finally:
+        print(f"tokens used: {_format_usage(total)}", file=stream)
+
+
+def _format_reply(response: ModelResponse) -> str:
+    text = response.text or ""
+    if response.stop_reason is StopReason.BLOCKED:
+        return (text + "\n" if text else "") + "[reply blocked by the provider]"
+    if response.stop_reason is StopReason.MAX_TOKENS:
+        return text + "\n[reply cut off: output token limit reached]"
+    return text or "[empty reply]"
+
+
+def _format_usage(usage: Usage) -> str:
+    def show(n: int | None) -> str:
+        return "?" if n is None else f"{n:,}"
+
+    parts = [f"in {show(usage.input_tokens)}", f"out {show(usage.output_tokens)}"]
+    if usage.thinking_tokens is not None:
+        parts.append(f"thinking {show(usage.thinking_tokens)}")
+    return ", ".join(parts)
+
+
+async def _chat_and_close(client: ModelClient) -> None:
+    try:
+        await run_chat(client)
+    finally:
+        await client.aclose()
 
 
 def render_event(event: Event, out: TextIO = sys.stdout) -> None:
@@ -196,7 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "chat":
             settings = load_settings(provider=args.provider)
             client = build_client(settings)
-            asyncio.run(run_chat(client))
+            asyncio.run(_chat_and_close(client))
         elif args.command == "run":
             if not args.repo.is_dir():
                 raise ConfigError(f"--repo {args.repo} is not a directory")

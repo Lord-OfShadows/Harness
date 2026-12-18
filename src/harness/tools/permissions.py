@@ -111,9 +111,8 @@ class AutoApprover:
     """
 
     def __init__(self, answer: bool) -> None:
-        """Store the fixed answer."""
-        raise NotImplementedError("TODO(Arjun): store the answer")
+        self.answer = answer
 
     async def approve(self, call: ToolCall) -> bool:
         """Return the fixed answer, ignoring ``call``."""
-        raise NotImplementedError("TODO(Arjun): return the stored answer")
+        return self.answer

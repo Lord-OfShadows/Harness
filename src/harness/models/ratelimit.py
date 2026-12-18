@@ -142,12 +142,15 @@ def estimate_tokens(messages: list[Message], tools: list[ToolSpec] | None = None
 
 
 class RateLimitedClient(ModelClient):
-    """Wraps any ``ModelClient`` with the rate limiter and retries (D-3)."""
+    """Wraps any ``ModelClient`` with retries (D-3) and, if given, the rate limiter.
+
+    ``limiter=None`` means retries only, e.g. for a local Ollama server with no quota.
+    """
 
     def __init__(
         self,
         inner: ModelClient,
-        limiter: RateLimiter,
+        limiter: RateLimiter | None,
         policy: RetryPolicy,
         *,
         sleep: SleepFn = asyncio.sleep,
@@ -164,7 +167,7 @@ class RateLimitedClient(ModelClient):
         return self._inner.name
 
     @property
-    def limiter(self) -> RateLimiter:
+    def limiter(self) -> RateLimiter | None:
         """The limiter, so callers can read ``total_usage`` and ``remaining_today``."""
         return self._limiter
 
@@ -178,12 +181,18 @@ class RateLimitedClient(ModelClient):
         Budget is acquired once per *attempt*: every retry is a real request that counts
         against the provider's limits (D-18).
         """
-        estimate = estimate_tokens(messages, tools)
+        limiter = self._limiter
+        estimate = estimate_tokens(messages, tools) if limiter is not None else 0
 
         async def attempt() -> ModelResponse:
-            reservation = await self._limiter.acquire(estimate)
+            if limiter is None:
+                return await self._inner.generate(messages, tools)
+            reservation = await limiter.acquire(estimate)
             response = await self._inner.generate(messages, tools)
-            self._limiter.record(reservation, response.usage)
+            limiter.record(reservation, response.usage)
             return response
 
         return await retry_async(attempt, self._policy, sleep=self._sleep, rng=self._rng)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
