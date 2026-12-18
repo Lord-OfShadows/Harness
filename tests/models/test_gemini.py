@@ -16,12 +16,14 @@ from harness.errors import (
     AuthenticationError,
     ConfigError,
     InvalidRequestError,
+    MalformedToolCallError,
     ModelError,
     ModelTimeoutError,
     QuotaExhaustedError,
     RateLimitedError,
     ServerError,
 )
+from harness.models import gemini
 from harness.models.gemini import GENERATED_ID_KEY, SIGNATURE_KEY, GeminiClient
 from harness.types import Message, ModelResponse, StopReason, ToolCall, ToolResult, ToolSpec
 
@@ -328,6 +330,53 @@ def test_gemini_handles_safety_finish_reason() -> None:
     assert resp.text == "partial"
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        gtypes.FinishReason.MALFORMED_FUNCTION_CALL,
+        gtypes.FinishReason.UNEXPECTED_TOOL_CALL,
+        gtypes.FinishReason.TOO_MANY_TOOL_CALLS,
+    ],
+)
+def test_gemini_unusable_tool_call_raises_retryable_error(reason: gtypes.FinishReason) -> None:
+    response = gtypes.GenerateContentResponse(
+        candidates=[gtypes.Candidate(finish_reason=reason, finish_message="bad call: foo(")]
+    )
+    with pytest.raises(MalformedToolCallError, match="bad call: foo"):
+        GeminiClient._from_gemini_response(response)
+
+
+def test_gemini_missing_thought_signature_is_not_retryable() -> None:
+    response = gtypes.GenerateContentResponse(
+        candidates=[gtypes.Candidate(finish_reason=gtypes.FinishReason.MISSING_THOUGHT_SIGNATURE)]
+    )
+    with pytest.raises(InvalidRequestError, match="thought signature"):
+        GeminiClient._from_gemini_response(response)
+
+
+async def test_gemini_malformed_call_is_retried_by_rate_limited_client() -> None:
+    from harness.models.ratelimit import RateLimitedClient
+    from harness.models.retry import RetryPolicy
+
+    malformed = gtypes.GenerateContentResponse(
+        candidates=[gtypes.Candidate(finish_reason=gtypes.FinishReason.MALFORMED_FUNCTION_CALL)]
+    )
+    sdk = StubSdk(malformed)
+    client = RateLimitedClient(
+        GeminiClient("key", "m", client=cast(Any, sdk)),
+        None,
+        RetryPolicy(max_attempts=2),
+        sleep=lambda _s: _no_sleep(),
+    )
+    with pytest.raises(MalformedToolCallError):
+        await client.generate([Message(role="user", content="hi")])
+    assert len(sdk.requests) == 2
+
+
+async def _no_sleep() -> None:
+    return None
+
+
 def test_gemini_maps_max_tokens_finish_reason() -> None:
     resp = GeminiClient._from_gemini_response(
         _response([gtypes.Part(text="cut")], finish=gtypes.FinishReason.MAX_TOKENS)
@@ -368,6 +417,18 @@ def test_gemini_maps_5xx_to_server_error(code: int) -> None:
 @pytest.mark.parametrize("code", [401, 403])
 def test_gemini_maps_401_to_authentication_error(code: int) -> None:
     assert isinstance(GeminiClient._map_error(_api_error(code)), AuthenticationError)
+
+
+def test_gemini_maps_408_to_timeout_error() -> None:
+    assert isinstance(GeminiClient._map_error(_api_error(408)), ModelTimeoutError)
+
+
+def test_gemini_builds_sdk_client_with_request_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(gemini.genai, "Client", lambda **kwargs: seen.update(kwargs))
+    GeminiClient("key", "gemini-test")
+    assert seen["api_key"] == "key"
+    assert seen["http_options"].timeout == 120_000
 
 
 @pytest.mark.parametrize("code", [400, 404])

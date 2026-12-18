@@ -11,7 +11,8 @@ Hierarchy::
         ├── RetryableModelError          # safe to try again after a delay
         │   ├── RateLimitedError         # HTTP 429
         │   ├── ServerError              # HTTP 5xx
-        │   └── ModelTimeoutError        # timed out, connection refused or dropped
+        │   ├── ModelTimeoutError        # timed out, connection refused or dropped
+        │   └── MalformedToolCallError   # model produced an unusable tool call
         ├── AuthenticationError          # HTTP 401/403: bad or missing key
         ├── InvalidRequestError          # other 4xx: our request is wrong
         └── QuotaExhaustedError          # daily budget used up locally or remotely
@@ -60,6 +61,12 @@ class ServerError(RetryableModelError):
 class ModelTimeoutError(RetryableModelError):
     """The request timed out, the connection was refused, or it dropped before a
     response arrived (D-3: connection errors are retryable)."""
+
+
+class MalformedToolCallError(RetryableModelError):
+    """The model tried to call a tool but its output could not be used (Gemini's
+    ``MALFORMED_FUNCTION_CALL`` and similar). Sampling again usually fixes it, so the
+    request is retried like any transient error (D-19)."""
 
 
 class AuthenticationError(ModelError):

@@ -21,6 +21,7 @@ from harness.errors import (
     AuthenticationError,
     ConfigError,
     InvalidRequestError,
+    MalformedToolCallError,
     ModelError,
     ModelTimeoutError,
     QuotaExhaustedError,
@@ -41,8 +42,18 @@ from harness.types import (
 SIGNATURE_KEY = "gemini_thought_signature"
 """Base64 thought signature of a function-call part (on ToolCall) or text part (on
 Message)."""
+REQUEST_TIMEOUT_MS = 120_000
+"""Per-request timeout. The SDK default can wait far longer on a stuck connection."""
+
 GENERATED_ID_KEY = "gemini_generated_id"
 """True when Gemini gave no call id and we generated one, so it is not sent back."""
+
+_RETRY_REASONS = {
+    gtypes.FinishReason.MALFORMED_FUNCTION_CALL,
+    gtypes.FinishReason.UNEXPECTED_TOOL_CALL,
+    gtypes.FinishReason.TOO_MANY_TOOL_CALLS,
+}
+"""The model's tool call was unusable; resampling usually fixes it (D-19)."""
 
 _BLOCKED_REASONS = {
     gtypes.FinishReason.SAFETY,
@@ -65,7 +76,13 @@ class GeminiClient(ModelClient):
         if not model:
             raise ConfigError("Gemini needs a model ID (GEMINI_MODEL)")
         self._model = model
-        self._client = client if client is not None else genai.Client(api_key=api_key)
+        self._client = (
+            client
+            if client is not None
+            else genai.Client(
+                api_key=api_key, http_options=gtypes.HttpOptions(timeout=REQUEST_TIMEOUT_MS)
+            )
+        )
 
     @property
     def name(self) -> str:
@@ -162,6 +179,11 @@ class GeminiClient(ModelClient):
 
         A blocked prompt (no candidates) or a safety stop is not an error: it returns an
         empty or partial assistant message with ``StopReason.BLOCKED`` (D-19).
+
+        Raises:
+            MalformedToolCallError: the model produced an unusable tool call (retryable).
+            InvalidRequestError: Gemini says a thought signature is missing, which is a
+                bug in this adapter, so retrying cannot help.
         """
         usage = _usage(response.usage_metadata)
         if not response.candidates:
@@ -173,6 +195,14 @@ class GeminiClient(ModelClient):
             )
 
         candidate = response.candidates[0]
+        reason = candidate.finish_reason
+        detail = f"Gemini finish_reason {reason.name if reason else None}: " + (
+            candidate.finish_message or "no details"
+        )
+        if reason in _RETRY_REASONS:
+            raise MalformedToolCallError(detail)
+        if reason == gtypes.FinishReason.MISSING_THOUGHT_SIGNATURE:
+            raise InvalidRequestError(detail + " (a thought signature was not sent back)")
         parts = candidate.content.parts if candidate.content and candidate.content.parts else []
         texts: list[str] = []
         calls: list[ToolCall] = []
@@ -201,7 +231,8 @@ class GeminiClient(ModelClient):
 
     @staticmethod
     def _map_error(exc: Exception) -> ModelError:
-        """Translate an SDK or network exception into a Harness error (D-3)."""
+        """Translate an SDK or network exception into a Harness error (D-3). 408 is a
+        server-side timeout, so it is retryable like a network timeout."""
         if isinstance(exc, gerrors.APIError):
             message = f"Gemini API error {exc.code}: {exc.message or exc.status or ''}".strip()
             code = exc.code
@@ -210,6 +241,8 @@ class GeminiClient(ModelClient):
                 if _is_daily_quota(details):
                     return QuotaExhaustedError(message)
                 return RateLimitedError(message, retry_after=_retry_delay(details))
+            if code == 408:
+                return ModelTimeoutError(message)
             if code in (401, 403):
                 return AuthenticationError(message)
             if 400 <= code < 500:

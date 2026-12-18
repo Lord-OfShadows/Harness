@@ -70,3 +70,41 @@ async def test_file_over_size_limit_raises_tool_error(repo: Path) -> None:
 def test_args_reject_raw_arguments_key() -> None:
     with pytest.raises(ValidationError):
         ReadFileArgs.model_validate({RAW_ARGUMENTS_KEY: "{bad json"})
+
+
+@pytest.mark.parametrize(
+    "name", [".env", ".env.local", ".env.production", ".ENV", "server.pem", "private.key"]
+)
+async def test_secret_files_are_refused(repo: Path, name: str) -> None:
+    (repo / name).write_text("SECRET=1\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="secret"):
+        await _read(repo, name)
+
+
+async def test_secret_files_in_subdirectories_are_refused(repo: Path) -> None:
+    (repo / "src" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="secret"):
+        await _read(repo, "src/.env")
+
+
+async def test_missing_secret_file_is_refused_without_revealing_existence(repo: Path) -> None:
+    with pytest.raises(ToolError, match="secret"):
+        await _read(repo, ".env")
+
+
+async def test_env_example_is_allowed(repo: Path) -> None:
+    (repo / ".env.example").write_text("GEMINI_API_KEY=\n", encoding="utf-8")
+    assert await _read(repo, ".env.example") == "GEMINI_API_KEY=\n"
+
+
+@pytest.mark.parametrize("name", ["env.py", "keys.py", "environment.md", "pem.txt"])
+async def test_similar_names_are_not_treated_as_secrets(repo: Path, name: str) -> None:
+    (repo / name).write_text("ok", encoding="utf-8")
+    assert await _read(repo, name) == "ok"
+
+
+async def test_symlink_to_secret_file_is_refused(repo: Path) -> None:
+    (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    symlink_or_skip(repo / "config.txt", repo / ".env")
+    with pytest.raises(ToolError, match="secret"):
+        await _read(repo, "config.txt")
