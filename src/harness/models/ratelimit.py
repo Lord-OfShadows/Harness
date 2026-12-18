@@ -8,24 +8,38 @@ wrong or another process shares the quota.
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+import random
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
+from harness.errors import QuotaExhaustedError
 from harness.models.base import ModelClient
-from harness.models.retry import RetryPolicy
+from harness.models.retry import RandomFn, RetryPolicy, retry_async
 from harness.types import Message, ModelResponse, ToolSpec, Usage
 
 ClockFn = Callable[[], float]
 SleepFn = Callable[[float], Awaitable[None]]
 
+WINDOW_SECONDS = 60.0
+CHARS_PER_TOKEN = 4
+
+
+@dataclass
+class Reservation:
+    """One request's slot in the rate limiter's window (D-18)."""
+
+    sent_at: float
+    tokens: int
+    recorded: bool = False
+
 
 class RateLimiter:
-    """Enforces requests/minute, tokens/minute and requests/day budgets.
-
-    Use sliding 60-second windows for RPM and TPM (keep timestamps of recent requests
-    and their token counts; drop entries older than 60s). RPD is a simple counter for
-    this process.
-    """
+    """Enforces requests/minute and tokens/minute (sliding 60 s windows) and
+    requests/day (a counter for this process) (D-18)."""
 
     def __init__(
         self,
@@ -36,100 +50,140 @@ class RateLimiter:
         clock: ClockFn = time.monotonic,
         sleep: SleepFn = asyncio.sleep,
     ) -> None:
-        """Store limits and set up empty windows.
+        for label, value in (("rpm", rpm), ("tpm", tpm), ("rpd", rpd)):
+            if value < 1:
+                raise ValueError(f"{label} must be >= 1, got {value}")
+        self._rpm = rpm
+        self._tpm = tpm
+        self._rpd = rpd
+        self._clock = clock
+        self._sleep = sleep
+        self._window: deque[Reservation] = deque()
+        self._sent_today = 0
+        self._total = Usage()
+        self._lock = asyncio.Lock()
 
-        Args:
-            rpm: Max requests in any 60s window.
-            tpm: Max tokens (input + output) in any 60s window.
-            rpd: Max requests for this process's lifetime/day.
-            clock: Monotonic seconds; injected so tests control time.
-            sleep: Injected so tests don't actually wait (pair with a fake clock).
+    async def acquire(self, estimated_tokens: int) -> Reservation:
+        """Wait until a request of ``estimated_tokens`` fits every budget, then reserve
+        it and return the reservation to pass to ``record``.
 
-        Raises:
-            ValueError: if any limit is ``< 1``.
-        """
-        raise NotImplementedError("TODO(Arjun): store limits, windows and an asyncio.Lock")
-
-    async def acquire(self, estimated_tokens: int) -> None:
-        """Wait until sending a request of ``estimated_tokens`` fits all budgets, then
-        reserve it.
-
-        Behaviour:
-            - RPD exhausted: raise ``QuotaExhaustedError`` immediately. Never sleep
-              until tomorrow.
-            - RPM or TPM full: sleep until the oldest entry leaves the window, then
-              re-check (loop: other callers may have taken the slot).
-            - Concurrent callers: guard checks + reservation with an ``asyncio.Lock`` so
-              two coroutines can't both take the last slot.
-
-        Edge cases:
-            - ``estimated_tokens > tpm``: it can never fit. Raise ``ValueError``, or let
-              it through alone in an empty window? Decide and document.
-            - ``estimated_tokens < 0``: ``ValueError``.
+        A request larger than the whole TPM budget is let through alone, once the window
+        is empty: otherwise it could never be sent.
 
         Raises:
-            QuotaExhaustedError: daily budget used up.
-            ValueError: as above.
+            QuotaExhaustedError: the daily budget is used up (never waits for tomorrow).
+            ValueError: ``estimated_tokens`` is negative.
         """
-        raise NotImplementedError("TODO(Arjun): wait for budget and reserve it")
+        if estimated_tokens < 0:
+            raise ValueError(f"estimated_tokens must be >= 0, got {estimated_tokens}")
+        # The lock makes waiting callers queue up in order, and stops two of them from
+        # taking the last free slot at the same time.
+        async with self._lock:
+            while True:
+                if self._sent_today >= self._rpd:
+                    raise QuotaExhaustedError(
+                        f"daily request budget used up ({self._rpd} requests)"
+                    )
+                now = self._clock()
+                self._drop_expired(now)
+                if self._fits(estimated_tokens):
+                    reservation = Reservation(sent_at=now, tokens=estimated_tokens)
+                    self._window.append(reservation)
+                    self._sent_today += 1
+                    return reservation
+                # Wait until the oldest request leaves the window, then check again.
+                await self._sleep(self._window[0].sent_at + WINDOW_SECONDS - now)
 
-    def record(self, usage: Usage) -> None:
-        """Replace the most recent reservation's *estimated* tokens with the actual
-        ``usage``, and add it to the running session totals.
+    def record(self, reservation: Reservation, usage: Usage) -> None:
+        """Replace the reservation's estimate with the actual token count, and add
+        ``usage`` to the session total. If the count is unknown, keep the estimate.
 
-        Edge cases:
-            - Usage unknown/zero (provider didn't report): keep the estimate in the
-              window, so you under-count rather than ignore.
-            - Called with no outstanding reservation: decide whether that's a bug
-              (raise ``RuntimeError``) or just accounting.
+        Raises:
+            RuntimeError: the reservation was already recorded.
         """
-        raise NotImplementedError("TODO(Arjun): reconcile estimate with actual usage")
+        if reservation.recorded:
+            raise RuntimeError("reservation already recorded")
+        reservation.recorded = True
+        if usage.total_tokens is not None:
+            reservation.tokens = usage.total_tokens
+        self._total = self._total + usage
 
     def remaining_today(self) -> int:
         """Requests left in the daily budget (never negative)."""
-        raise NotImplementedError("TODO(Arjun): return remaining daily requests")
+        return max(self._rpd - self._sent_today, 0)
 
     @property
     def total_usage(self) -> Usage:
-        """Sum of all recorded ``Usage`` this session (for ``harness chat`` to print)."""
-        raise NotImplementedError("TODO(Arjun): return accumulated usage")
+        """Sum of all recorded usage this session."""
+        return self._total
+
+    def _drop_expired(self, now: float) -> None:
+        while self._window and self._window[0].sent_at + WINDOW_SECONDS <= now:
+            self._window.popleft()
+
+    def _fits(self, tokens: int) -> bool:
+        if len(self._window) >= self._rpm:
+            return False
+        if not self._window:
+            return True
+        return sum(r.tokens for r in self._window) + tokens <= self._tpm
+
+
+def estimate_tokens(messages: list[Message], tools: list[ToolSpec] | None = None) -> int:
+    """Rough input-token estimate (about 4 characters per token) for budgeting only."""
+    chars = 0
+    for message in messages:
+        chars += len(message.content or "")
+        for call in message.tool_calls:
+            chars += len(call.name) + len(json.dumps(dict(call.arguments), default=str))
+    for spec in tools or []:
+        chars += len(spec.name) + len(spec.description) + len(json.dumps(spec.parameters))
+    return math.ceil(chars / CHARS_PER_TOKEN)
 
 
 class RateLimitedClient(ModelClient):
-    """Decorator: wraps any ``ModelClient`` with rate limiting and retries.
-
-    Adapters stay simple (one request, map errors); this class adds the policies once.
-    """
+    """Wraps any ``ModelClient`` with the rate limiter and retries (D-3)."""
 
     def __init__(
         self,
         inner: ModelClient,
         limiter: RateLimiter,
         policy: RetryPolicy,
+        *,
+        sleep: SleepFn = asyncio.sleep,
+        rng: RandomFn = random.random,
     ) -> None:
-        """Store the wrapped client, limiter and retry policy."""
-        raise NotImplementedError("TODO(Arjun): store inner client, limiter and policy")
+        self._inner = inner
+        self._limiter = limiter
+        self._policy = policy
+        self._sleep = sleep
+        self._rng = rng
 
     @property
     def name(self) -> str:
-        """Delegate to the inner client's name."""
-        raise NotImplementedError("TODO(Arjun): delegate name")
+        return self._inner.name
+
+    @property
+    def limiter(self) -> RateLimiter:
+        """The limiter, so callers can read ``total_usage`` and ``remaining_today``."""
+        return self._limiter
 
     async def generate(
         self,
         messages: list[Message],
         tools: list[ToolSpec] | None = None,
     ) -> ModelResponse:
-        """``acquire`` budget, call ``inner.generate`` under ``retry_async``, ``record``
-        usage, return the response.
+        """Acquire budget, call the inner client, record usage; retry transient errors.
 
-        Design questions:
-            - Acquire once outside the retry loop, or once *per attempt*? Each retry is
-              a real request that counts against RPM/RPD.
-            - How do you estimate tokens before the call? (A rough chars/4 heuristic over
-              the messages is fine for Milestone 1.)
-
-        Raises:
-            Whatever ``retry_async`` or ``acquire`` raise.
+        Budget is acquired once per *attempt*: every retry is a real request that counts
+        against the provider's limits (D-18).
         """
-        raise NotImplementedError("TODO(Arjun): limit, retry, record")
+        estimate = estimate_tokens(messages, tools)
+
+        async def attempt() -> ModelResponse:
+            reservation = await self._limiter.acquire(estimate)
+            response = await self._inner.generate(messages, tools)
+            self._limiter.record(reservation, response.usage)
+            return response
+
+        return await retry_async(attempt, self._policy, sleep=self._sleep, rng=self._rng)

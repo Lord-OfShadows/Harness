@@ -144,20 +144,45 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Cost:** `Mapping` is only enforced by mypy. At runtime the value is still a `dict`. Read-only wrappers don't serialise cleanly with Pydantic, so this is accepted.
 - **Revised:** `list` / `dict` fields replaced with `tuple` / `Mapping`.
 
+## Model layer (`harness/models/`)
+
+Implemented by Claude Code under the new split of work; proposed for Arjun to confirm.
+
+### D-17: Full-jitter backoff; honour `Retry-After` up to a limit
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** the wait before retry *n* is `random() * min(max_delay, base_delay * 2**(n-1))` ("full jitter"). When a 429 carries a server delay (`RateLimitedError.retry_after`), wait exactly that long instead, even beyond `max_delay`, up to `RetryPolicy.max_retry_after` (120 s). A longer requested wait re-raises the error at once.
+- **Alternatives:** equal or decorrelated jitter; capping `retry_after` at `max_delay`; ignoring `retry_after`.
+- **Why:** full jitter spreads out clients that failed together the most, for the least code. Waiting less than the server asked for just earns another 429 and wastes an attempt. But a server asking for minutes means retrying now is pointless, so the run should hear about it instead of hanging.
+
+### D-18: Sliding-window rate limiter with reservations, acquired per attempt
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** RPM and TPM use sliding 60-second windows; RPD is a counter for this process. `acquire(estimate)` waits until a request fits, then returns a `Reservation`; `record(reservation, usage)` swaps the estimate for the real token count (or keeps the estimate when usage is unknown, D-14), and recording twice is an error. The estimate is about 4 characters per token over message text, tool-call arguments and tool specs. A request bigger than the whole TPM budget is sent alone once the window is empty. `RateLimitedClient` acquires once per *attempt*, so every retry is counted.
+- **Alternatives:** token bucket; fixed windows; `record(usage)` updating "the most recent reservation"; acquiring once per call; rejecting oversized requests.
+- **Why:** a sliding window matches how providers count "per minute" and never allows a burst at a window boundary. Returning a reservation ties each `record` to its own request; "most recent" breaks as soon as two requests overlap. Each retry is a real request the provider counts, so budgeting it avoids surprise 429s. An oversized request could never fit, so blocking it forever would hang the run.
+- **Cost:** the daily counter only covers this process. Two runs on the same day each think they have the full budget; the provider's daily-quota 429 (mapped to `QuotaExhaustedError`, D-19) is the backstop.
+
+### D-19: Gemini adapter translation rules
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:**
+  - Several system messages are joined with blank lines into `system_instruction`.
+  - Consecutive tool messages are grouped into one `user` turn of `function_response` parts. Results go under `{"output": ...}`, or `{"error": ...}` when `is_error`.
+  - An empty assistant message is not sent.
+  - Tool specs use `parameters_json_schema`, which takes full JSON Schema (including `additionalProperties`, D-12).
+  - A missing call id is generated (`uuid4().hex`) and flagged in `provider_data`, so it is never sent back to Gemini.
+  - Thought signatures are stored base64-encoded in `provider_data`, on each `ToolCall` and (for text parts) on the `Message`, and restored on the way out.
+  - A blocked prompt or safety stop is not an exception: it returns an empty or partial reply with `StopReason.BLOCKED`.
+  - Errors: 429 → `RateLimitedError` with the `RetryInfo` delay, or `QuotaExhaustedError` when a `QuotaFailure` names a per-day quota; 401/403 → `AuthenticationError`; other 4xx → `InvalidRequestError`; 5xx → `ServerError`; network failures and timeouts → `ModelTimeoutError`; anything else → `ModelError`.
+- **Alternatives:** reject multiple system messages; one turn per tool result; raise on blocked replies; Gemini's restricted `Schema` type.
+- **Why:** Gemini expects all results of one reply in a single turn and rejects turns with no parts. Sending back an id Gemini never issued could confuse its matching. Base64 keeps signatures safe through JSON traces. A blocked reply is something the loop should decide about (D-10), not a crash. Detecting daily quota stops pointless retries until midnight Pacific.
+
 ---
 
 ## Open: to decide (Arjun)
 
 Answer each in its own entry above when you decide. The docstrings in the code list the details.
-
-### M1: model layer
-- Honour the server's `retry_after` even when it exceeds `max_delay`?
-- Jitter type: full, equal or decorrelated?
-- Rate-limit algorithm: sliding window, token bucket or fixed window?
-- How are tokens estimated before sending? What happens to a request bigger than the TPM limit?
-- `record()` with no reservation: bug or accounting?
-- Acquire budget once per call, or once per retry attempt?
-- Gemini: several system messages? Merging consecutive same-role turns?
 
 ### M2: agent core
 - Event fields: step number, timestamp, run id?

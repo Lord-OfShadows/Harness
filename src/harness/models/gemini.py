@@ -6,145 +6,334 @@ secrets or private code through this client.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import re
+import uuid
+from typing import Any
+
+import httpx
 from google import genai
+from google.genai import errors as gerrors
 from google.genai import types as gtypes
 
-from harness.errors import ModelError
+from harness.errors import (
+    AuthenticationError,
+    ConfigError,
+    InvalidRequestError,
+    ModelError,
+    ModelTimeoutError,
+    QuotaExhaustedError,
+    RateLimitedError,
+    ServerError,
+)
 from harness.models.base import ModelClient
-from harness.types import Message, ModelResponse, ToolSpec
+from harness.types import (
+    Message,
+    ModelResponse,
+    StopReason,
+    ToolCall,
+    ToolSpec,
+    Usage,
+)
+
+# Keys this adapter uses in provider_data (D-1). Nothing outside this module reads them.
+SIGNATURE_KEY = "gemini_thought_signature"
+"""Base64 thought signature of a function-call part (on ToolCall) or text part (on
+Message)."""
+GENERATED_ID_KEY = "gemini_generated_id"
+"""True when Gemini gave no call id and we generated one, so it is not sent back."""
+
+_BLOCKED_REASONS = {
+    gtypes.FinishReason.SAFETY,
+    gtypes.FinishReason.RECITATION,
+    gtypes.FinishReason.BLOCKLIST,
+    gtypes.FinishReason.PROHIBITED_CONTENT,
+    gtypes.FinishReason.SPII,
+    gtypes.FinishReason.IMAGE_SAFETY,
+    gtypes.FinishReason.IMAGE_PROHIBITED_CONTENT,
+    gtypes.FinishReason.MODEL_ARMOR,
+}
 
 
 class GeminiClient(ModelClient):
-    """``ModelClient`` backed by the Gemini API (``client.aio.models.generate_content``)."""
+    """``ModelClient`` backed by the Gemini API."""
 
     def __init__(self, api_key: str, model: str, *, client: genai.Client | None = None) -> None:
-        """Store configuration and create (or accept) the SDK client.
-
-        Args:
-            api_key: Gemini API key. Never log it.
-            model: Exact model ID (check Google AI Studio; IDs change).
-            client: Inject a pre-built/mock ``genai.Client`` in tests. If ``None``,
-                build one with ``genai.Client(api_key=api_key)``.
-
-        Raises:
-            ConfigError: if ``api_key`` or ``model`` is empty.
-        """
-        raise NotImplementedError("TODO(Arjun): store model and build/accept genai.Client")
+        if not api_key:
+            raise ConfigError("Gemini needs an API key (GEMINI_API_KEY)")
+        if not model:
+            raise ConfigError("Gemini needs a model ID (GEMINI_MODEL)")
+        self._model = model
+        self._client = client if client is not None else genai.Client(api_key=api_key)
 
     @property
     def name(self) -> str:
-        """Return ``"gemini:<model>"``."""
-        raise NotImplementedError("TODO(Arjun): return the client name")
+        return f"gemini:{self._model}"
 
     async def generate(
         self,
         messages: list[Message],
         tools: list[ToolSpec] | None = None,
     ) -> ModelResponse:
-        """Call Gemini with the full history and translate the reply.
-
-        Steps:
-            1. Split system message(s) out of ``messages``; Gemini takes them as
-               ``GenerateContentConfig(system_instruction=...)``, not as contents.
-            2. Convert the rest with ``_to_gemini_contents`` and tools with
-               ``_to_gemini_tools``.
-            3. ``await self._client.aio.models.generate_content(...)``.
-            4. Convert with ``_from_gemini_response``.
-            Any SDK exception goes through ``_map_error`` and is raised as a Harness error.
-
-        Edge cases:
-            - Several system messages: concatenate, or reject? Decide and document.
-            - History starting with an assistant turn or with two same-role turns in a
-              row: Gemini may reject it; decide whether to merge or let it fail.
-            - Disable automatic function calling: Harness runs the tools, not the SDK.
-
-        Raises:
-            ModelError subclasses only (see ``ModelClient.generate``).
-        """
-        raise NotImplementedError("TODO(Arjun): implement Gemini generate")
+        system, contents = self._to_gemini_contents(messages)
+        config = gtypes.GenerateContentConfig(
+            system_instruction=system,
+            tools=self._to_gemini_tools(tools),
+            # Harness runs the tools itself; the SDK must never call them.
+            automatic_function_calling=gtypes.AutomaticFunctionCallingConfig(disable=True),
+        )
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model, contents=contents, config=config
+            )
+        except Exception as exc:
+            raise self._map_error(exc) from exc
+        return self._from_gemini_response(response)
 
     @staticmethod
-    def _to_gemini_contents(messages: list[Message]) -> list[gtypes.Content]:
-        """Convert non-system Harness messages to Gemini ``Content`` objects.
+    def _to_gemini_contents(
+        messages: list[Message],
+    ) -> tuple[str | None, list[gtypes.Content]]:
+        """Split out the system prompt and convert the rest to Gemini ``Content``s.
 
-        Mapping:
-            - user → role ``"user"``, text ``Part``.
-            - assistant → role ``"model"``; text Part and/or one
-              ``Part(function_call=FunctionCall(name, args))`` per tool call.
-            - tool result → role ``"user"`` with
-              ``Part(function_response=FunctionResponse(name, response={...}))``.
-              Gemini matches results by *function name*, so you need the name of the
-              call the result answers. Where does that come from in your types?
-            - Restore everything saved in ``provider_data`` (D-1). In particular, put each
-              ``ToolCall``'s thought signature back on its ``function_call`` Part
-              (``Part.thought_signature``). Gemini 3+ rejects the request with a 4xx if
-              a function call from an earlier turn comes back without its signature.
-
-        Edge cases:
-            - Assistant message with empty text and no tool calls: skip, or send empty?
-            - Several tool results in a row: Gemini prefers them in one Content.
+        - Several system messages are joined with blank lines (D-19).
+        - Consecutive tool messages become one ``user`` turn, as Gemini expects all
+          results of one reply together.
+        - An assistant message with no text and no tool calls is skipped: Gemini rejects
+          a turn with no parts.
 
         Raises:
-            InvalidRequestError: a message cannot be represented (e.g. unknown role).
+            InvalidRequestError: nothing left to send after removing system messages.
         """
-        raise NotImplementedError("TODO(Arjun): Harness messages -> Gemini contents")
+        system_parts: list[str] = []
+        contents: list[gtypes.Content] = []
+        calls_by_id: dict[str, ToolCall] = {}
+
+        for message in messages:
+            if message.role == "system":
+                system_parts.append(message.content or "")
+            elif message.role == "user":
+                contents.append(
+                    gtypes.Content(role="user", parts=[gtypes.Part(text=message.content)])
+                )
+            elif message.role == "assistant":
+                parts = _assistant_parts(message)
+                for call in message.tool_calls:
+                    calls_by_id[call.id] = call
+                if parts:
+                    contents.append(gtypes.Content(role="model", parts=parts))
+            else:
+                part = _function_response_part(message, calls_by_id)
+                previous = contents[-1] if contents else None
+                if previous is not None and _is_function_response_turn(previous):
+                    assert previous.parts is not None
+                    previous.parts.append(part)
+                else:
+                    contents.append(gtypes.Content(role="user", parts=[part]))
+
+        if not contents:
+            raise InvalidRequestError("no messages to send besides the system prompt")
+        system = "\n\n".join(system_parts) if system_parts else None
+        return system, contents
 
     @staticmethod
     def _to_gemini_tools(tools: list[ToolSpec] | None) -> list[gtypes.Tool] | None:
-        """Convert ToolSpecs into one ``Tool(function_declarations=[...])``.
+        """One ``Tool`` holding every declaration, or ``None`` when there are no tools.
 
-        Returns ``None`` (not ``[]``) when there are no tools, so the request omits the
-        field entirely.
-
-        Edge cases:
-            - Gemini accepts a *subset* of JSON Schema (e.g. limited ``anyOf``,
-              no ``$ref``); a Pydantic-generated schema may need cleaning in Milestone 3.
+        Uses ``parameters_json_schema``, which takes full JSON Schema (including
+        ``additionalProperties``), rather than Gemini's own restricted ``Schema`` type.
         """
-        raise NotImplementedError("TODO(Arjun): ToolSpecs -> Gemini tools")
+        if not tools:
+            return None
+        declarations = [
+            gtypes.FunctionDeclaration(
+                name=spec.name,
+                description=spec.description,
+                parameters_json_schema=dict(spec.parameters),
+            )
+            for spec in tools
+        ]
+        return [gtypes.Tool(function_declarations=declarations)]
 
     @staticmethod
     def _from_gemini_response(response: gtypes.GenerateContentResponse) -> ModelResponse:
-        """Convert a Gemini response into a Harness ``ModelResponse``.
+        """Convert a Gemini response to a ``ModelResponse``.
 
-        Reads:
-            - ``response.candidates[0].content.parts``: text parts → reply text;
-              ``function_call`` parts → ``ToolCall``s (generate an id if missing).
-            - ``Part.thought_signature`` (bytes) → that ``ToolCall``'s ``provider_data``
-              (D-1). A signature may also sit on a text part: keep it on the reply
-              ``Message``'s ``provider_data`` so it is not lost either.
-            - ``response.candidates[0].finish_reason`` → your stop reason.
-            - ``response.usage_metadata`` (``prompt_token_count``,
-              ``candidates_token_count``, ``total_token_count``) → ``Usage``.
-
-        Edge cases:
-            - No candidates (prompt blocked: see ``response.prompt_feedback``).
-            - finish_reason SAFETY / MAX_TOKENS with partial or empty content.
-            - ``usage_metadata`` is ``None`` or has ``None`` counts.
-            - Multiple text parts: join them in order.
-            - Signatures are raw ``bytes``. Pydantic's JSON output (traces, the API) tries
-              to encode bytes as UTF-8 and fails on arbitrary bytes, so store them
-              base64-encoded as ``str`` and decode on the way back out.
-
-        Raises:
-            ModelError: response is unusable (e.g. blocked with nothing to return).
-                Decide whether a safety block is an error or a normal stop reason.
+        A blocked prompt (no candidates) or a safety stop is not an error: it returns an
+        empty or partial assistant message with ``StopReason.BLOCKED`` (D-19).
         """
-        raise NotImplementedError("TODO(Arjun): Gemini response -> ModelResponse")
+        usage = _usage(response.usage_metadata)
+        if not response.candidates:
+            return ModelResponse(
+                message=Message(role="assistant"),
+                stop_reason=StopReason.BLOCKED,
+                usage=usage,
+                raw=response,
+            )
+
+        candidate = response.candidates[0]
+        parts = candidate.content.parts if candidate.content and candidate.content.parts else []
+        texts: list[str] = []
+        calls: list[ToolCall] = []
+        text_signature: str | None = None
+
+        for part in parts:
+            if part.function_call is not None:
+                calls.append(_tool_call(part))
+            elif part.text is not None and not part.thought:
+                texts.append(part.text)
+                if part.thought_signature and text_signature is None:
+                    text_signature = _encode(part.thought_signature)
+
+        message = Message(
+            role="assistant",
+            content="".join(texts) or None,
+            tool_calls=tuple(calls),
+            provider_data={SIGNATURE_KEY: text_signature} if text_signature else {},
+        )
+        return ModelResponse(
+            message=message,
+            stop_reason=_stop_reason(candidate.finish_reason, has_calls=bool(calls)),
+            usage=usage,
+            raw=response,
+        )
 
     @staticmethod
     def _map_error(exc: Exception) -> ModelError:
-        """Translate an SDK/network exception into a Harness error (returned, not raised).
+        """Translate an SDK or network exception into a Harness error (D-3)."""
+        if isinstance(exc, gerrors.APIError):
+            message = f"Gemini API error {exc.code}: {exc.message or exc.status or ''}".strip()
+            code = exc.code
+            if code == 429:
+                details = _error_details(exc)
+                if _is_daily_quota(details):
+                    return QuotaExhaustedError(message)
+                return RateLimitedError(message, retry_after=_retry_delay(details))
+            if code in (401, 403):
+                return AuthenticationError(message)
+            if 400 <= code < 500:
+                return InvalidRequestError(message)
+            if code >= 500:
+                return ServerError(message)
+            return ModelError(message)
+        if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError)):
+            return ModelTimeoutError(f"could not reach Gemini: {type(exc).__name__}: {exc}")
+        return ModelError(f"unexpected Gemini client error: {type(exc).__name__}: {exc}")
 
-        ``google.genai.errors.APIError`` carries ``.code`` (HTTP status):
-            - 429 → ``RateLimitedError`` (read retry delay from the error details if
-              present). But a 429 whose message says the *daily* quota is exhausted
-              should become ``QuotaExhaustedError``, since retrying it is pointless.
-            - 500/502/503/504 → ``ServerError``.
-            - 401/403 → ``AuthenticationError``.
-            - other 4xx → ``InvalidRequestError``.
-            - httpx timeouts / connection errors → ``ModelTimeoutError``.
-            - anything else → plain ``ModelError``.
 
-        Keep the original as ``__cause__`` (``raise mapped from exc`` at the call site).
-        """
-        raise NotImplementedError("TODO(Arjun): map SDK exceptions to harness errors")
+def _assistant_parts(message: Message) -> list[gtypes.Part]:
+    parts: list[gtypes.Part] = []
+    if message.content:
+        signature = message.provider_data.get(SIGNATURE_KEY)
+        parts.append(gtypes.Part(text=message.content, thought_signature=_decode(signature)))
+    for call in message.tool_calls:
+        parts.append(
+            gtypes.Part(
+                function_call=gtypes.FunctionCall(
+                    id=None if call.provider_data.get(GENERATED_ID_KEY) else call.id,
+                    name=call.name,
+                    args=dict(call.arguments),
+                ),
+                thought_signature=_decode(call.provider_data.get(SIGNATURE_KEY)),
+            )
+        )
+    return parts
+
+
+def _function_response_part(message: Message, calls_by_id: dict[str, ToolCall]) -> gtypes.Part:
+    assert message.name is not None and message.tool_call_id is not None
+    call = calls_by_id.get(message.tool_call_id)
+    send_id = call is not None and not call.provider_data.get(GENERATED_ID_KEY)
+    key = "error" if message.is_error else "output"
+    return gtypes.Part(
+        function_response=gtypes.FunctionResponse(
+            id=message.tool_call_id if send_id else None,
+            name=message.name,
+            response={key: message.content or ""},
+        )
+    )
+
+
+def _is_function_response_turn(content: gtypes.Content) -> bool:
+    return (
+        content.role == "user"
+        and bool(content.parts)
+        and all(p.function_response is not None for p in content.parts or [])
+    )
+
+
+def _tool_call(part: gtypes.Part) -> ToolCall:
+    fc = part.function_call
+    assert fc is not None
+    provider_data: dict[str, Any] = {}
+    if part.thought_signature:
+        provider_data[SIGNATURE_KEY] = _encode(part.thought_signature)
+    call_id = fc.id
+    if not call_id:
+        call_id = uuid.uuid4().hex
+        provider_data[GENERATED_ID_KEY] = True
+    return ToolCall(
+        id=call_id,
+        name=fc.name or "",
+        arguments=fc.args or {},
+        provider_data=provider_data,
+    )
+
+
+def _stop_reason(reason: gtypes.FinishReason | None, *, has_calls: bool) -> StopReason:
+    if reason in _BLOCKED_REASONS:
+        return StopReason.BLOCKED
+    if reason == gtypes.FinishReason.MAX_TOKENS:
+        return StopReason.MAX_TOKENS
+    if has_calls:
+        return StopReason.TOOL_CALLS
+    if reason in (None, gtypes.FinishReason.STOP):
+        return StopReason.END_TURN
+    return StopReason.OTHER
+
+
+def _usage(meta: gtypes.GenerateContentResponseUsageMetadata | None) -> Usage:
+    if meta is None:
+        return Usage()
+    return Usage(
+        input_tokens=meta.prompt_token_count,
+        output_tokens=meta.candidates_token_count,
+        thinking_tokens=meta.thoughts_token_count,
+    )
+
+
+def _encode(signature: bytes) -> str:
+    return base64.b64encode(signature).decode("ascii")
+
+
+def _decode(signature: Any) -> bytes | None:
+    return base64.b64decode(signature) if isinstance(signature, str) else None
+
+
+def _error_details(exc: gerrors.APIError) -> list[dict[str, Any]]:
+    body = exc.details if isinstance(exc.details, dict) else {}
+    error = body.get("error", body)
+    details = error.get("details") if isinstance(error, dict) else None
+    return [d for d in details if isinstance(d, dict)] if isinstance(details, list) else []
+
+
+def _is_daily_quota(details: list[dict[str, Any]]) -> bool:
+    """True if a ``QuotaFailure`` names a per-day quota (retrying today is pointless)."""
+    for detail in details:
+        for violation in detail.get("violations", []) or []:
+            if isinstance(violation, dict) and "PerDay" in str(violation.get("quotaId", "")):
+                return True
+    return False
+
+
+_DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s*$")
+
+
+def _retry_delay(details: list[dict[str, Any]]) -> float | None:
+    """Seconds from a ``RetryInfo`` detail (``"retryDelay": "34s"``), if present."""
+    for detail in details:
+        delay = detail.get("retryDelay")
+        if isinstance(delay, str) and (match := _DURATION.match(delay)):
+            return float(match.group(1))
+    return None

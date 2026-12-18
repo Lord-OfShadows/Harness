@@ -1,11 +1,16 @@
-"""Retry with exponential backoff and jitter for transient model errors."""
+"""Retry with exponential backoff and jitter for transient model errors (D-3, D-17)."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+from harness.errors import RateLimitedError, RetryableModelError
+
+log = logging.getLogger(__name__)
 
 SleepFn = Callable[[float], Awaitable[None]]
 RandomFn = Callable[[], float]
@@ -16,49 +21,32 @@ class RetryPolicy:
     """How aggressively to retry.
 
     Attributes:
-        max_attempts: Total attempts including the first (so 5 = 1 try + 4 retries).
-        base_delay: Seconds; the backoff cap for attempt 1 before jitter.
-        max_delay: Seconds; no single wait exceeds this (also caps ``retry_after``?
-            Decide: if the server says "wait 60s" and max_delay is 30, which wins?).
+        max_attempts: Total attempts including the first (5 = 1 try + 4 retries).
+        base_delay: Seconds; the backoff cap for the first retry, before jitter.
+        max_delay: Seconds; no computed backoff exceeds this.
+        max_retry_after: Seconds; the longest server-requested wait (``Retry-After``)
+            we are willing to honour. A longer one is re-raised at once.
     """
 
     max_attempts: int = 5
     base_delay: float = 1.0
     max_delay: float = 30.0
+    max_retry_after: float = 120.0
 
 
 def compute_backoff(attempt: int, policy: RetryPolicy, rng: RandomFn = random.random) -> float:
-    """Return how long to sleep before retry number ``attempt``.
-
-    Use "full jitter": ``rng() * min(policy.max_delay, policy.base_delay * 2 ** (attempt - 1))``.
-    Jitter spreads out clients that failed at the same moment so they don't all retry
-    in lockstep (the thundering herd).
-
-    Args:
-        attempt: 1 for the first retry, 2 for the second, ...
-        policy: Delay parameters.
-        rng: Returns a float in ``[0, 1)``; injected so tests are deterministic.
-
-    Returns:
-        A delay in ``[0, policy.max_delay]``.
-
-    Edge cases:
-        - Large ``attempt`` must not overflow (``2 ** 1000`` as float is inf → cap first).
-
-    Raises:
-        ValueError: if ``attempt < 1``.
-    """
-    raise NotImplementedError("TODO(Arjun): exponential backoff with full jitter")
+    """Full-jitter backoff before retry number ``attempt`` (1-based), in seconds."""
+    if attempt < 1:
+        raise ValueError(f"attempt must be >= 1, got {attempt}")
+    # Cap the exponent before computing so a huge attempt can't overflow to inf.
+    exponent = min(attempt - 1, 64)
+    cap = min(policy.max_delay, policy.base_delay * 2.0**exponent)
+    return rng() * cap
 
 
 def is_retryable(exc: BaseException) -> bool:
-    """Return ``True`` only for errors that may succeed if retried.
-
-    Decide purely by type: ``RetryableModelError`` subclasses are retryable; everything
-    else (``AuthenticationError``, ``InvalidRequestError``, ``QuotaExhaustedError``,
-    non-Harness exceptions, ``asyncio.CancelledError``) is not.
-    """
-    raise NotImplementedError("TODO(Arjun): classify retryable errors")
+    """True only for transient model errors (D-3)."""
+    return isinstance(exc, RetryableModelError)
 
 
 async def retry_async[T](
@@ -70,28 +58,40 @@ async def retry_async[T](
 ) -> T:
     """Call ``fn`` until it succeeds, a non-retryable error occurs, or attempts run out.
 
-    Args:
-        fn: Zero-argument coroutine factory. Called afresh each attempt (a coroutine
-            object can only be awaited once, so you can't pass one in directly).
-        policy: Attempts and delays.
-        sleep: Injected so tests run instantly and can record the delays.
-        rng: Injected for deterministic jitter in tests.
-
-    Returns:
-        Whatever ``fn`` returns on the first successful attempt.
-
-    Behaviour:
-        - Non-retryable error: re-raise immediately, unchanged.
-        - ``RateLimitedError`` with ``retry_after``: wait that long instead of the
-          computed backoff (subject to your ``max_delay`` decision).
-        - After ``max_attempts`` failures, re-raise the *last* error. It is a
-          ``RetryableModelError``, which is a ``ModelError``, so callers that catch
-          ``ModelError`` (D-3) see it. Decide whether to wrap it in a plain
-          ``ModelError`` instead, so no outer layer retries it a second time.
-        - Log each retry at WARNING with attempt number, delay and error.
-
-    Raises:
-        ValueError: if ``policy.max_attempts < 1``.
-        The last error from ``fn``, as described above.
+    ``fn`` is called afresh each attempt. After the last attempt the last error is
+    re-raised unchanged (D-3).
     """
-    raise NotImplementedError("TODO(Arjun): retry loop")
+    if policy.max_attempts < 1:
+        raise ValueError(f"max_attempts must be >= 1, got {policy.max_attempts}")
+
+    attempt = 1
+    while True:
+        try:
+            return await fn()
+        except Exception as exc:
+            if not is_retryable(exc) or attempt >= policy.max_attempts:
+                raise
+            delay = _delay_for(exc, attempt, policy, rng)
+            log.warning(
+                "attempt %d/%d failed (%s: %s); retrying in %.1fs",
+                attempt,
+                policy.max_attempts,
+                type(exc).__name__,
+                exc,
+                delay,
+            )
+            await sleep(delay)
+            attempt += 1
+
+
+def _delay_for(exc: Exception, attempt: int, policy: RetryPolicy, rng: RandomFn) -> float:
+    """The server's ``retry_after`` if it gave one we accept, else computed backoff.
+
+    Raises ``exc`` itself if the server asks for a longer wait than
+    ``policy.max_retry_after``: waiting less would only earn another 429.
+    """
+    if isinstance(exc, RateLimitedError) and exc.retry_after is not None:
+        if exc.retry_after > policy.max_retry_after:
+            raise exc
+        return exc.retry_after
+    return compute_backoff(attempt, policy, rng)
