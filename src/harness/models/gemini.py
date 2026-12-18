@@ -75,6 +75,10 @@ class GeminiClient(ModelClient):
               ``Part(function_response=FunctionResponse(name, response={...}))``.
               Gemini matches results by *function name*, so you need the name of the
               call the result answers. Where does that come from in your types?
+            - Restore everything saved in ``provider_data`` (D-1). In particular, put each
+              ``ToolCall``'s thought signature back on its ``function_call`` Part
+              (``Part.thought_signature``). Gemini 3+ rejects the request with a 4xx if
+              a function call from an earlier turn comes back without its signature.
 
         Edge cases:
             - Assistant message with empty text and no tool calls: skip, or send empty?
@@ -105,6 +109,9 @@ class GeminiClient(ModelClient):
         Reads:
             - ``response.candidates[0].content.parts``: text parts → reply text;
               ``function_call`` parts → ``ToolCall``s (generate an id if missing).
+            - ``Part.thought_signature`` (bytes) → that ``ToolCall``'s ``provider_data``
+              (D-1). A signature may also sit on a text part: keep it on the reply
+              ``Message``'s ``provider_data`` so it is not lost either.
             - ``response.candidates[0].finish_reason`` → your stop reason.
             - ``response.usage_metadata`` (``prompt_token_count``,
               ``candidates_token_count``, ``total_token_count``) → ``Usage``.
@@ -114,6 +121,9 @@ class GeminiClient(ModelClient):
             - finish_reason SAFETY / MAX_TOKENS with partial or empty content.
             - ``usage_metadata`` is ``None`` or has ``None`` counts.
             - Multiple text parts: join them in order.
+            - Signatures are raw ``bytes``. Pydantic's JSON output (traces, the API) tries
+              to encode bytes as UTF-8 and fails on arbitrary bytes, so store them
+              base64-encoded as ``str`` and decode on the way back out.
 
         Raises:
             ModelError: response is unusable (e.g. blocked with nothing to return).

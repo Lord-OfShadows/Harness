@@ -1,7 +1,10 @@
-"""Command-line entry point: ``harness chat`` (later also ``harness run``).
+"""Command-line entry point: ``harness chat`` and ``harness run``.
 
 Argument parsing, logging setup and error-to-exit-code mapping are wired up here.
-Building the client and the chat loop itself are left as stubs.
+Building the client, the chat loop, rendering events and the stdin approver are stubs.
+
+The CLI is one of two front-ends over the agent core (the API in M10 is the other). It
+owns everything terminal-related: printing events and asking the user for approval.
 """
 
 from __future__ import annotations
@@ -11,10 +14,16 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+from typing import TextIO
 
+from harness.agent.events import Event
 from harness.config import Settings, load_settings
 from harness.errors import ConfigError, HarnessError
 from harness.models.base import ModelClient
+from harness.tools.permissions import PermissionPolicy
+from harness.tools.registry import ToolRegistry
+from harness.types import ToolCall
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +79,71 @@ async def run_chat(client: ModelClient) -> None:
     raise NotImplementedError("TODO(Arjun): implement the chat REPL")
 
 
+def render_event(event: Event, out: TextIO = sys.stdout) -> None:
+    """Print one agent event to ``out`` in a short, human-readable form.
+
+    ``run_task`` calls it for each event it pulls from ``run_loop``. ``out`` is a
+    parameter so tests can pass an ``io.StringIO`` and check what was printed.
+
+    Behaviour (one or a few lines per event; suggested format, adjust freely):
+        - ``RunStarted``: the task and the model name.
+        - ``StepStarted``: ``-- step N --``.
+        - ``ModelReplied``: the model's text, if any.
+        - ``ToolCallStarted``: ``-> read_file(path="src/x.py")``.
+        - ``ToolCallFinished``: ``<- ok (123 chars)`` or ``<- error: <message>``. Do not
+          print whole file contents; show a short preview.
+        - ``RunFinished``: the stop reason, the final answer and total token usage.
+
+    Edge cases:
+        - Use ``match event:`` with one ``case`` per class. Add a final ``case _`` that
+          fails loudly (or ``typing.assert_never``) so a new event type is not silently
+          ignored.
+        - Long single-line values (huge arguments): truncate for display.
+    """
+    raise NotImplementedError("TODO(Arjun): print one event")
+
+
+class StdinApprover:
+    """``Approver`` for the CLI: asks the user on the terminal whether a call may run."""
+
+    async def approve(self, call: ToolCall) -> bool:
+        """Show the tool name and arguments and ask ``Allow? [y/N]``.
+
+        Behaviour:
+            - ``y`` / ``yes`` (any case) means allow; anything else, including an empty
+              line, means refuse. The default is the safe answer.
+            - ``input()`` blocks the event loop: use ``await asyncio.to_thread(...)``.
+            - EOF (Ctrl-Z / Ctrl-D) means refuse.
+        """
+        raise NotImplementedError("TODO(Arjun): prompt on stdin")
+
+
+def build_registry(root: Path) -> ToolRegistry:
+    """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to
+    ``root``."""
+    raise NotImplementedError("TODO(Arjun): register the built-in tools")
+
+
+def build_policy() -> PermissionPolicy:
+    """The CLI's default policy: reading tools are ``Verdict.ALLOW``, everything else
+    ``Verdict.ASK``.
+
+    Later this could come from a config file.
+    """
+    raise NotImplementedError("TODO(Arjun): build the default policy")
+
+
+async def run_task(task: str, client: ModelClient, root: Path) -> None:
+    """Run the agent on ``task`` in ``root`` and print its events as they arrive.
+
+    Build ``build_registry(root)``, ``build_policy()`` and ``StdinApprover()``, pass them
+    to ``harness.agent.loop.run_loop``, and ``render_event`` each event from
+    ``async for event in run_loop(...)``. Import ``run_loop`` inside this function if you
+    want to keep ``harness chat`` start-up light.
+    """
+    raise NotImplementedError("TODO(Arjun): wire the agent and run it")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="harness", description="A small coding agent.")
     parser.add_argument(
@@ -79,6 +153,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
     chat = sub.add_parser("chat", help="interactive chat with the configured model")
     chat.add_argument(
+        "--provider",
+        choices=["gemini", "ollama"],
+        help="override MODEL_PROVIDER from the environment",
+    )
+
+    run = sub.add_parser("run", help="run the agent on a task in a repository")
+    run.add_argument("task", help="what the agent should do, in plain words")
+    run.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="repository the tools may read (default: current directory)",
+    )
+    run.add_argument(
         "--provider",
         choices=["gemini", "ollama"],
         help="override MODEL_PROVIDER from the environment",
@@ -109,6 +197,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             settings = load_settings(provider=args.provider)
             client = build_client(settings)
             asyncio.run(run_chat(client))
+        elif args.command == "run":
+            if not args.repo.is_dir():
+                raise ConfigError(f"--repo {args.repo} is not a directory")
+            settings = load_settings(provider=args.provider)
+            client = build_client(settings)
+            asyncio.run(run_task(args.task, client, args.repo))
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

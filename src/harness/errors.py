@@ -11,7 +11,7 @@ Hierarchy::
         ├── RetryableModelError          # safe to try again after a delay
         │   ├── RateLimitedError         # HTTP 429
         │   ├── ServerError              # HTTP 5xx
-        │   └── ModelTimeoutError        # timed out / connection dropped
+        │   └── ModelTimeoutError        # timed out, connection refused or dropped
         ├── AuthenticationError          # HTTP 401/403: bad or missing key
         ├── InvalidRequestError          # other 4xx: our request is wrong
         └── QuotaExhaustedError          # daily budget used up locally or remotely
@@ -58,7 +58,8 @@ class ServerError(RetryableModelError):
 
 
 class ModelTimeoutError(RetryableModelError):
-    """The request timed out or the connection dropped before a response arrived."""
+    """The request timed out, the connection was refused, or it dropped before a
+    response arrived (D-3: connection errors are retryable)."""
 
 
 class AuthenticationError(ModelError):
@@ -76,4 +77,13 @@ class QuotaExhaustedError(ModelError):
     Raised by the local ``RateLimiter`` *before* sending a request when requests/day is
     exhausted, or by an adapter when the provider reports a daily quota error. Not
     retryable within this run: the Gemini free-tier quota resets at midnight Pacific.
+    """
+
+
+class ToolError(HarnessError):
+    """An expected tool failure the model should hear about (file not found, path outside
+    the repo, bad arguments).
+
+    Tools raise it; ``ToolRegistry.execute`` catches it and returns an error
+    ``ToolResult``, so it never escapes the agent loop.
     """

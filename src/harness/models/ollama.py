@@ -109,8 +109,9 @@ class OllamaClient(ModelClient):
         """Translate an httpx exception into a Harness error (returned, not raised).
 
         - ``httpx.TimeoutException`` → ``ModelTimeoutError``.
-        - ``httpx.ConnectError`` → ``ModelError`` saying Ollama is not reachable at
-          host. Retryable or not? (A server that isn't running won't start by itself.)
+        - ``httpx.ConnectError`` → ``ModelTimeoutError`` (retryable, per D-3), with a
+          message saying Ollama is not reachable at ``host`` and should be started.
+          After the last retry, that message is what the user sees.
         - ``httpx.HTTPStatusError``: 5xx → ``ServerError``; 404 → ``InvalidRequestError``
           (model not pulled); other 4xx → ``InvalidRequestError``. Include the JSON
           ``"error"`` field from the body in the message if present.

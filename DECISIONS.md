@@ -1,0 +1,124 @@
+# Decisions
+
+A log of design decisions: what was chosen, what else was considered, and why. Newest at the bottom of each section. When a decision changes in detail, edit the entry and note the change in a **Revised** line. When it is reversed, don't delete it: mark it **Superseded by D-n** and add the new one.
+
+## Entry format
+
+```
+### D-n: <short title>
+- **Status:** proposed | accepted | superseded by D-m
+- **Date:** YYYY-MM-DD
+- **Decision:** what we do.
+- **Alternatives:** what else was considered.
+- **Why:** the reason this one wins, and what it costs.
+- **Revised:** (optional) what changed, and when.
+```
+
+---
+
+## Already in the code (confirm or change)
+
+The scaffold could not be written without these. They are **proposed**: Arjun reviews each one, rewrites the "Why" in his own words, and marks it accepted or changes it.
+
+### D-1: Own message types, translated at the edge
+- **Status:** proposed (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** All of Harness uses the types in `harness/types.py`. Only the adapters (`models/gemini.py`, `models/ollama.py`) know provider types. `ToolCall` and `Message` each carry an opaque `provider_data: dict[str, Any]` field (default empty). Adapters store provider-only data there when translating inward and restore it unchanged when translating outward. Nothing outside the adapters reads or writes it.
+- **Alternatives:** use Gemini's SDK types everywhere; use an OpenAI-style dict format as the common format; drop provider-only fields during translation.
+- **Why:** the loop, tools and tests never depend on a vendor SDK, and adding a provider means writing one adapter. The cost is translation code in every adapter, and some provider features may not fit the common types. `provider_data` covers that gap without leaking vendor types into the core. The concrete case is Gemini's thought signatures: Gemini 3+ attaches one to each function call and rejects the next request with a 4xx error if they are not sent back, so an adapter that drops them breaks every multi-step run.
+- **Revised:** added `provider_data` so Gemini thought signatures survive the round trip.
+
+### D-2: `ModelClient` is an ABC, not a `Protocol`
+- **Status:** proposed
+- **Date:** 2026-12-18
+- **Decision:** `ModelClient` (`models/base.py`) is an abstract base class.
+- **Alternatives:** `typing.Protocol` (structural typing, no inheritance needed).
+- **Why:** a subclass that forgets `generate` fails when it is created, not at its first call. Every client is written in this repo, so requiring inheritance costs nothing.
+
+### D-3: Retry and rate limiting wrap the client instead of living in adapters
+- **Status:** proposed (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** `RateLimitedClient` wraps any `ModelClient` and adds the rate limiter and retries. Adapters make one request and map provider errors into two kinds: `RetryableModelError` (429 rate limit, 5xx, timeouts, connection errors) and `ModelError` (everything else, e.g. 400 bad request, auth failure). The wrapper retries only `RetryableModelError`, with exponential backoff, honouring a `Retry-After` hint when the provider gives one. After the last attempt it re-raises the last `RetryableModelError`, which is a `ModelError`, so callers catch `ModelError` and can still tell rate limits from server errors.
+- **Alternatives:** retry inside each adapter; retry in the agent loop; retry every error.
+- **Why:** the policy is written and tested once and applies to every provider. Adapters stay small and easy to test. Retrying a 400 can never succeed and only spends free-tier quota, so the adapters must say which errors are worth retrying.
+- **Revised:** retry only transient errors; adapters classify errors.
+
+### D-4: The agent core emits events and never touches the terminal
+- **Status:** accepted (in CLAUDE.md, 2026-12-17)
+- **Date:** 2026-12-17
+- **Decision:** no `print` or `input()` in `agent/`. The loop emits events; "ask" permissions go to an injected `Approver`.
+- **Alternatives:** print directly from the loop and refactor later.
+- **Why:** the CLI and the API (M10) can share one core, and tests can run the loop with a list of events and a scripted approver. Retrofitting this later would mean rewriting the loop.
+
+### D-5: Events are yielded from an async generator, typed as a discriminated union
+- **Status:** proposed (revised 2026-12-18, replaces the callback placeholder)
+- **Date:** 2026-12-18
+- **Decision:** `run_loop(...) -> AsyncIterator[Event]`, an async generator. The core stays async, like the rest of the codebase (model client, retry, rate limiter, tools, approver). Each event is a Pydantic model with a `type: Literal[...]` field (e.g. `type: Literal["tool_result"]`), and `Event` is the union of them, discriminated on `type`.
+- **Alternatives:** a callback (`on_event: Callable[[Event], None]`); a sync generator with a sync core; an `asyncio.Queue`; a plain union with no `type` field.
+- **Why:** a generator is already an iterator: the CLI loops over it with `async for`, tests collect it with `[e async for e in run_loop(...)]`, and the API can pass it straight to FastAPI's `StreamingResponse` for SSE. A callback would need a queue to become a stream. A sync generator was considered, but every layer it calls is already async (`await client.generate`, `await registry.execute`, `await approver.approve`), and a sync generator cannot await. It would have to start its own event loop, which fails inside FastAPI's running loop. Going sync would mean converting the whole M1 scaffold. The `type` field makes every event self-describing JSON for traces and the API. Deciding this now is free, because the loop has not been written yet. Changing it later means rewriting the loop and its tests.
+- **Revised:** callback replaced by an async generator (a sync generator was the first draft, dropped because the scaffold is async); `type` field added now instead of in M2.
+
+### D-6: The policy decides; the approver asks
+- **Status:** proposed (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** `PermissionPolicy.decide(call)` returns a `Decision(verdict, reason)`, where `verdict` is `ALLOW`, `ASK` or `DENY` and `reason` is a short human-readable string. Only for `ASK` does the loop call `Approver.approve(call)`, supplied by the front-end. When a call is denied (by the policy or the user), the tool result sent to the model includes the reason.
+- **Alternatives:** one object that both decides and prompts; the policy returning a bool; returning the verdict without a reason.
+- **Why:** the rules are front-end-independent and testable without a terminal. The CLI prompts on stdin; the API can auto-deny or use an allow-list. Giving the model the reason ("writes outside the workspace") lets it change approach instead of retrying the same refused call.
+- **Revised:** `decide()` returns a reason with the verdict.
+
+### D-7: `Approver` is a `Protocol`; `Tool` is a generic ABC; Python 3.12+
+- **Status:** proposed (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** `Approver` is a `typing.Protocol`. `Tool[A: BaseModel]` is an ABC that is generic over its argument model, so `run(args: A)` gets the exact type. The project requires Python 3.12 or newer (`requires-python = ">=3.12"` in `pyproject.toml`).
+- **Alternatives:** both ABCs; `Tool.run(args: BaseModel)` with `# type: ignore[override]` in each tool; `TypeVar`-based generics to support Python 3.11.
+- **Why:** an approver has one method and test doubles shouldn't need to inherit. Tools share real behaviour (`spec()`), so a base class makes sense. Making it generic keeps mypy strict without ignores. The `Tool[A: BaseModel]` syntax (PEP 695) only exists in Python 3.12+, so the requirement is stated explicitly rather than failing with a syntax error on 3.11.
+- **Revised:** Python 3.12+ requirement made explicit.
+
+### D-8: Tools raise `ToolError`; the registry turns every failure into a result
+- **Status:** proposed (revised 2026-12-18)
+- **Date:** 2026-12-18
+- **Decision:** tools raise `ToolError` for expected failures. `ToolRegistry.execute` always returns a `ToolResult` and never raises. Unknown tools, invalid arguments and `ToolError` become error results with their message. Any other exception (a bug in a tool) also becomes an error result with a short message ("internal error in <tool>"), and its full traceback is logged.
+- **Alternatives:** tools return error results themselves; exceptions propagate to the loop; catch only `ToolError` and let bugs crash the run.
+- **Why:** tool code stays plain Python that raises on failure. A single place guarantees the model always gets an answer it can react to. Catching unexpected exceptions too means one buggy tool cannot crash a whole run, and the log still shows the bug. The model gets a short message, not a traceback, to keep context small.
+- **Revised:** unexpected exceptions are caught and logged as well.
+
+---
+
+## Open: to decide (Arjun)
+
+Answer each in its own entry above when you decide. The docstrings in the code list the details.
+
+### M1: core types (`harness/types.py`)
+- Role type: `str`, `Literal` or `Enum`?
+- One flat `Message` or a discriminated union per role?
+- Content as `str`, or a list of parts?
+- Can one assistant message carry both text and tool calls?
+- Who generates tool-call ids when the provider doesn't?
+- How does a result carry the tool name (Gemini matches results by name)?
+- Tool arguments as a `dict` or a raw JSON string? What happens with invalid JSON?
+- How is an error represented in `ToolResult`?
+- Unknown usage: `0` or `None`? Does `Usage` support `+`?
+- Does `ModelResponse` wrap a `Message`? Stop reason as an enum or a raw string? Keep the raw provider response?
+- Frozen models or not?
+
+### M1: model layer
+- Honour the server's `retry_after` even when it exceeds `max_delay`?
+- Jitter type: full, equal or decorrelated?
+- Rate-limit algorithm: sliding window, token bucket or fixed window?
+- How are tokens estimated before sending? What happens to a request bigger than the TPM limit?
+- `record()` with no reservation: bug or accounting?
+- Acquire budget once per call, or once per retry attempt?
+- Gemini: several system messages? Merging consecutive same-role turns?
+
+### M2: agent core
+- Event fields: step number, timestamp, run id?
+- Stop conditions and stop reasons.
+- Parallel or sequential tool calls from one reply?
+- Which errors end a run, and does `run_loop` return a value?
+
+### M3: tools and permissions
+- Default decision for tools without a rule: `ASK` or `DENY`?
+- Do rules look at arguments (e.g. deny reading `.env`)?
+- Where is long tool output truncated: in the registry, or in context management (M7)?
+- `read_file`: line ranges? Size limit? Non-UTF-8 files?
+- `list_dir`: recursion? Hidden and noise directories? Empty-directory output?

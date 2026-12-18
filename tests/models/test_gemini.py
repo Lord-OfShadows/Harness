@@ -36,6 +36,18 @@ def test_gemini_parses_text_response() -> None:
     pytest.skip("TODO")
 
 
+def test_gemini_stores_thought_signature_in_tool_call_provider_data() -> None:
+    pytest.skip("TODO")
+
+
+def test_gemini_sends_thought_signature_back_on_function_call_part() -> None:
+    pytest.skip("TODO")
+
+
+def test_gemini_thought_signature_survives_json_round_trip_of_message() -> None:
+    pytest.skip("TODO")
+
+
 def test_gemini_parses_function_call_into_tool_call() -> None:
     pytest.skip("TODO")
 

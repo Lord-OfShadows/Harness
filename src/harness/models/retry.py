@@ -84,7 +84,10 @@ async def retry_async[T](
         - Non-retryable error: re-raise immediately, unchanged.
         - ``RateLimitedError`` with ``retry_after``: wait that long instead of the
           computed backoff (subject to your ``max_delay`` decision).
-        - After ``max_attempts`` failures, re-raise the *last* error.
+        - After ``max_attempts`` failures, re-raise the *last* error. It is a
+          ``RetryableModelError``, which is a ``ModelError``, so callers that catch
+          ``ModelError`` (D-3) see it. Decide whether to wrap it in a plain
+          ``ModelError`` instead, so no outer layer retries it a second time.
         - Log each retry at WARNING with attempt number, delay and error.
 
     Raises:

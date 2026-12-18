@@ -47,7 +47,7 @@ def test_ollama_raises_model_error_on_malformed_body() -> None:
 # --- error mapping ---------------------------------------------------------------
 
 
-async def test_ollama_connection_refused_raises_model_error() -> None:
+async def test_ollama_connection_refused_raises_retryable_error_naming_host() -> None:
     pytest.skip("TODO")
 
 

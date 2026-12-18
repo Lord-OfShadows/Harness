@@ -1,0 +1,85 @@
+# Harness architecture
+
+## 1. What Harness is
+
+Harness is a coding agent written from scratch in Python: a small version of tools like Claude Code. Given a task on a real repository, it reads and searches the code, edits files, runs the tests, and keeps going until the tests pass or it gives up.
+
+It is made of three parts:
+
+- **The harness:** the agent loop. It talks to a model, decides which tools to call, runs them under a permission policy, manages the context window, and records every step. It is also an MCP client.
+- **The code-search server:** a separate program that indexes a repository by function and class and exposes search over MCP. The agent calls search like any other tool ("RAG as a tool"), so the agent decides when to search. Because it speaks MCP, other MCP clients can use it too.
+- **Deployment (end goal):** an HTTP API (FastAPI) in front of the same agent core, packaged with Docker and run on a free-tier host.
+
+Every design choice works within a ₹0 budget: the Gemini free tier (tight per-minute and per-day limits), Ollama with a small local model as the offline fallback, and a laptop with 4 GB of VRAM.
+
+**Non-goals**
+
+- No web UI. The deployed version is an HTTP API, with at most a test page.
+- No multi-agent setups.
+- No fine-tuning.
+- No agent frameworks (LangChain, LlamaIndex). A comparison may come at the end, only to show what frameworks hide.
+- No paid APIs or services.
+
+## 2. The loop
+
+TODO: Arjun
+
+## 3. Components
+
+Each component owns one job and depends only on the components below it. The rule throughout: provider-specific, terminal-specific and transport-specific details stay at the edges.
+
+### Model layer (`harness/models/`)
+
+- **`ModelClient`** (`base.py`) is the one interface the rest of Harness uses to talk to a model. Its main method is `generate(messages, tools) -> ModelResponse`. Model APIs are stateless, so the caller sends the full history on every call.
+- **Adapters** (`gemini.py`, `ollama.py`) translate between Harness's own types (`harness/types.py`: `Message`, `ToolCall`, `ToolResult`, `ToolSpec`, `Usage`, `ModelResponse`) and each provider's format. They also convert every SDK or HTTP exception into a Harness error (`harness/errors.py`), marking each as retryable or not. No provider type leaves an adapter. Provider-only data the provider needs back (Gemini's thought signatures) rides in an opaque `provider_data` field on `Message` and `ToolCall`, which only adapters touch (D-1).
+- **`FakeModelClient`** (`fake.py`) returns scripted responses, so the agent loop can be tested without a network or quota.
+- **Retry** (`retry.py`) retries only transient errors (`RetryableModelError`: 429, 5xx, timeouts, connection errors), with exponential backoff and jitter, honouring `Retry-After` (D-3). Errors such as 400, 401 or bad model IDs fail at once.
+- **Rate limiting and usage** (`ratelimit.py`): `RateLimiter` budgets requests per minute, tokens per minute and requests per day *before* sending, rather than reacting to 429s. It also adds up token usage. `RateLimitedClient` wraps any `ModelClient` with the limiter and retries, so the adapters stay simple.
+
+### Agent core (`harness/agent/`, M2)
+
+- Runs the loop (section 2) over a `ModelClient` and a tool registry, with stop conditions and a maximum step count.
+- A tool failure is returned to the model as a tool result, not raised, so the model can react to it. [ASSUMPTION: only the model layer's non-retryable errors and quota exhaustion end a run.]
+- It **never touches the terminal or HTTP.** `run_loop` is an async generator that yields events (run started, step started, model replied, tool call started and finished, run finished). Each event has a `type` field, so its JSON is self-describing (D-5). It asks an injected approver whenever the permission policy says "ask".
+- Tracing (`harness/tracing/`, M2–3) writes a JSON trace of each run's events, which a replay command can step through.
+
+### Tools and permissions (`harness/tools/`, M3)
+
+- **Registry:** maps a tool name to its implementation and its `ToolSpec`. The spec's input schema is generated from a Pydantic model, so the JSON Schema sent to the model and the validation of the model's arguments come from one source.
+- **Built-in tools:** `read_file` and `list_dir` first (stubbed), then `edit_file`, `grep` and `run_tests`, all limited to the target repository. [ASSUMPTION: the paths a tool may touch are checked against the repo root in the registry or in each tool, not trusted from the model.]
+- **Permission policy:** before running a call, the policy returns a decision: a verdict (*allow*, *ask* or *deny*) and a short reason (D-6). "Ask" goes to the approver the front-end injected. A denied call is returned to the model as a tool result that includes the reason, so it can change approach.
+- **Failures never escape the registry:** unknown tools, invalid arguments, `ToolError` and unexpected exceptions all become error results. Bugs are logged with their traceback, and the model gets a short message (D-8).
+- Tools served over MCP go through the same registry and policy as built-in ones. [ASSUMPTION]
+
+### MCP client and the code-search server (`harness/mcp/`, M4; `servers/code_search/`, M5)
+
+- **MCP client:** starts each configured server as a subprocess and speaks JSON-RPC over stdio (`initialize`, `tools/list`, `tools/call`). It is written by hand first, then compared with the official SDK. Servers are listed in a config file, and their tools appear in the registry next to the built-in ones.
+- **Code-search server:** a separate program with no dependency on the harness. Indexing chunks code by function and class, embeds the chunks with a small local model (e.g. `bge-small`) and stores them in a vector index. Search is hybrid (BM25 + vectors), with reranking, and results cite a file and line range. [ASSUMPTION: the server exposes a small set of tools such as `search_code` and `index_repo`; their exact names are decided in M5.]
+
+### Context and memory (`harness/context/`, M7; `harness/memory/`, M6)
+
+- **Context management:** keeps each request within a token budget by shortening large tool outputs and compacting older parts of long runs into summaries.
+- **Memory:** a project-notes file the agent reads at the start of a run and updates as it learns. Skills are instruction packs loaded on demand.
+- Both sit between the agent core and the model layer, shaping the message list before each `generate` call. [ASSUMPTION]
+
+### Front-ends (`harness/cli.py`, M1+; `harness/api/`, M10)
+
+- **CLI:** `harness chat` (M1) is a plain chat REPL over a `ModelClient`. `harness run` (M2+) runs the agent on a task, prints its events as they arrive, and asks for approval on stdin.
+- **API:** FastAPI routes `POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (server-sent events) and `/health`, with token auth and per-token rate limits. It works on public repositories only, in a scratch directory per run.
+
+## 4. One core, two front-ends
+
+The CLI and the API are thin layers over the same agent core. The core is a function of its inputs: a task, a `ModelClient`, a tool registry, a permission policy, an event sink and an approver. It has no `print`, no `input()` and no HTTP code.
+
+| Concern | CLI | API |
+|---|---|---|
+| Starting a run | `harness run "<task>"` in the current repo | `POST /runs` with a public repo URL and a task, which returns a run id |
+| Events | printed to the terminal as they arrive | streamed to the client over SSE from `GET /runs/{id}/events`, and kept for `GET /runs/{id}` |
+| "Ask" permission | prompts the user on stdin | [ASSUMPTION: auto-deny, or allow only a fixed list of safe tools. Pausing a run until the client approves over HTTP is possible but is an open decision.] |
+| Workspace | the user's working tree | a fresh scratch clone, deleted after the run |
+| Model | Gemini or Ollama | Gemini only (no room for Ollama in about 512 MB of RAM) |
+| Safety limits | the user is present and trusts their own repo | auth token, per-token rate limits, timeouts, no secrets visible to the tools |
+
+This separation is decided now because it is expensive to add later. A loop that calls `print` and `input()` directly would have to be rewritten before it could be served over HTTP. With events and an injected approver, adding the API in M10 only means writing a new front-end; the core stays as it is.
+
+**Why it matters for testing:** the same seams let tests run the core with `FakeModelClient`, an in-memory event list and a scripted approver, with no terminal, network or quota.

@@ -11,7 +11,9 @@ the non-obvious choices in DECISIONS.md.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 
 class Message(BaseModel):
@@ -27,7 +29,14 @@ class Message(BaseModel):
     - How does a tool-result message point back to the ``ToolCall`` it answers?
     - Is content always text, or do you want room for other parts later?
     - Should it be immutable (``model_config = ConfigDict(frozen=True)``)?
+
+    ``provider_data`` (D-1) is opaque, adapter-only data: an adapter may store
+    provider-specific values here when translating a reply inward and must send them
+    back unchanged when translating outward. Nothing outside ``harness/models/`` reads
+    or writes it.
     """
+
+    provider_data: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolCall(BaseModel):
@@ -40,7 +49,13 @@ class ToolCall(BaseModel):
       give you an id; Ollama may not either, so who generates one)?
     - What type are the arguments: raw ``dict[str, Any]`` or a JSON string? What happens
       when the model emits arguments that are not valid JSON?
+
+    ``provider_data`` (D-1): opaque, adapter-only data, round-tripped unchanged. Gemini's
+    thought signature for this function call lives here; Gemini 3+ rejects the next
+    request if it is not sent back.
     """
+
+    provider_data: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolResult(BaseModel):
