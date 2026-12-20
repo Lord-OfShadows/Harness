@@ -205,12 +205,60 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 
 ---
 
+## Agent events (`harness/agent/events.py`)
+
+### D-25: Every event carries `run_id` and `at`
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** a shared `_EventBase` gives every event `run_id: str` and `at: datetime` (UTC, set when the event is created).
+- **Alternatives:** no shared fields; `run_id` only.
+- **Why:** the API will run tasks in parallel and must tell their events apart, and traces need order and timing for evals (M9). Adding the fields later would mean retrofitting in M10, and older traces would have no ids.
+- **Cost:** two extra fields to fill in every test and every place the core builds an event.
+
+### D-26: Events are frozen and reject unknown fields
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** `ConfigDict(frozen=True, extra="forbid")` on `_EventBase`.
+- **Alternatives:** frozen but ignore unknown fields; mutable.
+- **Why:** a trace must be exactly what the core emitted, and a front-end must not be able to change it. Ignoring unknown fields lets typos pass silently. Matches D-16 for the core types.
+- **Cost:** removing or renaming a field later breaks parsing of old traces unless they are migrated.
+
+### D-27: `step` counts model calls, starting at 1
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** `step: int = Field(ge=1)` is the number of the model call; `max_steps` is checked against it.
+- **Alternatives:** start at 0; count tool calls.
+- **Why:** `max_steps` doubles as a guard on API requests (and so on the free-tier quota), and "step 3/20" can be shown directly. Starting at 0 invites off-by-one errors, and counting tool calls would stop the cap from limiting requests.
+
+### D-28: Every call closes with one `ToolFinished` carrying an `outcome`
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** `ToolFinished.outcome` is `Literal["ran", "failed", "denied", "refused"]`; denied and refused calls also get a `ToolFinished`.
+- **Alternatives:** a separate `ToolCallDenied` event; only `ToolResult.is_error`.
+- **Why:** keeps D-23 (N requested = N finished), gives front-ends one shape to render, and lets the D-24 error counter check `outcome != "ran"`. A separate event means two shapes and a risk of not sending the model a result; `is_error` alone can't tell a crash from a denial.
+
+### D-29: `Done.reason` is a `RunStopReason`; a model failure is `Error`
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** `RunStopReason(StrEnum)` with `finished`, `max_steps`, `too_many_errors`. `Done` also carries `steps`, `usage` and `final_text`; `Error` carries `message`, `error_type`, `steps` and `usage`.
+- **Alternatives:** `model_error` as a `Done` reason; raise instead of emitting `Error`.
+- **Why:** "finished" and "broke" are different things with different fields, and each run still ends with exactly one terminal event (D-23). Raising would drop an SSE stream with no reason given.
+
+### D-30: `ToolCallRequested` omits `provider_data`; `ToolFinished` carries the full result
+- **Status:** accepted 2026-12-20
+- **Date:** 2026-12-20
+- **Decision:** `ToolCallRequested` has `call_id`, `name` and `arguments`; `ToolFinished` has the whole `ToolResult`, untruncated.
+- **Alternatives:** include `provider_data`; truncate output in the event now.
+- **Why:** `provider_data` is adapter-only (D-1), so front-ends stay provider-neutral. Truncation belongs to context management (M7), and full traces help debugging.
+- **Cost:** large tool outputs make large events until M7.
+
+---
+
 ## Open: to decide (Arjun)
 
 Answer each in its own entry above when you decide. The docstrings in the code list the details.
 
 ### M2: agent core
-- Event fields: step number, timestamp, run id?
 - Parallel or sequential tool calls from one reply?
 - The system prompt: what it says and where it lives.
 
