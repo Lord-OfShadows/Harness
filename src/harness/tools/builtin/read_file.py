@@ -16,8 +16,9 @@ MAX_FILE_BYTES = 200_000
 """Bigger files are refused: they are rarely source code and would flood the context."""
 
 SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key")
-"""File names that may hold secrets. Matched case-insensitively against the resolved
-name, so a symlink to ``.env`` is caught too."""
+"""File names that may hold secrets. Matched case-insensitively against the resolved name, so a
+symlink to ``.env`` is caught too.
+"""
 SECRET_ALLOWED = frozenset({".env.example"})
 
 
@@ -40,12 +41,7 @@ class ReadFileTool(Tool[ReadFileArgs]):
         self.root = root.resolve()
 
     async def run(self, args: ReadFileArgs) -> str:
-        """Return the file's text.
-
-        Raises:
-            ToolError: outside the repo, a secrets file, missing, a directory, larger
-                than ``MAX_FILE_BYTES``, or not UTF-8 text.
-        """
+        """Return the file's text."""
         return await asyncio.to_thread(self._read, args.path)
 
     def _read(self, relative: str) -> str:

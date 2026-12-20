@@ -1,5 +1,6 @@
-"""Tests for harness.cli: argument parsing, building the client, the chat REPL, event
-rendering and the stdin approver."""
+"""Tests for harness.cli: argument parsing, building the client, the chat REPL, event rendering
+and the stdin approver.
+"""
 
 from __future__ import annotations
 

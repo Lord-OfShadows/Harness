@@ -10,12 +10,7 @@ from harness.types import Message, ModelResponse, ToolSpec
 
 
 class FakeModelClient(ModelClient):
-    """Returns scripted responses in order and records every call.
-
-    A ``ModelResponse`` in the script is returned; an ``Exception`` is raised. Running
-    past the end raises ``AssertionError`` (not a ``ModelError``, so retries can't
-    swallow a test bug).
-    """
+    """Returns scripted responses in order and records every call."""
 
     def __init__(self, responses: Sequence[ModelResponse | Exception]) -> None:
         self._script: deque[ModelResponse | Exception] = deque(responses)

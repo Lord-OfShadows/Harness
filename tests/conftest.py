@@ -1,10 +1,4 @@
-"""Shared pytest fixtures.
-
-Rule: fixtures here must never construct stubbed classes (e.g. ``FakeModelClient``)
-until they are implemented. A fixture that raises ``NotImplementedError`` turns a
-skipped test into an error, because fixtures run before the test body's
-``pytest.skip``.
-"""
+"""Shared pytest fixtures."""
 
 from __future__ import annotations
 
@@ -30,11 +24,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeClock:
-    """Controllable time for RateLimiter/retry tests.
-
-    Pass ``clock.now`` as ``clock=`` and ``clock.sleep`` as ``sleep=``: sleeping advances
-    time instantly, and every requested delay is recorded in ``sleeps``.
-    """
+    """Controllable time for RateLimiter/retry tests."""
 
     def __init__(self, start: float = 0.0) -> None:
         self._now = start

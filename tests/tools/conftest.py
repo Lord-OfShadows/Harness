@@ -21,8 +21,9 @@ def repo(tmp_path: Path) -> Path:
 
 
 def symlink_or_skip(link: Path, target: Path) -> None:
-    """Create a symlink, or skip the test where the OS doesn't allow it (Windows
-    without Developer Mode)."""
+    """Create a symlink, or skip the test where the OS doesn't allow it (Windows without
+    Developer Mode).
+    """
     try:
         link.symlink_to(target, target_is_directory=target.is_dir())
     except OSError as exc:

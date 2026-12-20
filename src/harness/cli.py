@@ -1,13 +1,4 @@
-"""Command-line entry point: ``harness chat`` and ``harness run``.
-
-Argument parsing, logging setup, error-to-exit-code mapping, building the client and
-the chat REPL are implemented. Rendering events, the stdin approver and ``run_task`` are
-Claude Code's to write once Arjun has decided the event fields and written
-``ToolRegistry``, ``PermissionPolicy`` and ``AgentCore.run_loop``.
-
-The CLI is one of two front-ends over the agent core (the API in M10 is the other). It
-owns everything terminal-related: printing events and asking the user for approval.
-"""
+"""Command-line entry point: ``harness chat`` and ``harness run``."""
 
 from __future__ import annotations
 
@@ -35,12 +26,7 @@ EXIT_CONFIG = 2
 
 
 def build_client(settings: Settings) -> ModelClient:
-    """The client for ``settings.provider``, wrapped with retries (D-3).
-
-    Gemini also gets the free-tier rate limiter (D-18). Ollama runs locally with no
-    quota, so it gets retries only. Adapters are imported inside each branch so
-    ``harness --help`` stays fast and Ollama users never import google-genai.
-    """
+    """The client for ``settings.provider``, wrapped with retries (D-3)."""
     from harness.models.ratelimit import RateLimitedClient, RateLimiter
     from harness.models.retry import RetryPolicy
 
@@ -74,12 +60,8 @@ async def run_chat(
     read: ReadFn = input,
     out: TextIO | None = None,
 ) -> None:
-    """Chat with the model until ``/exit``, ``/quit``, EOF or Ctrl-C, then print the
-    session's token usage.
-
-    The whole history is sent every turn (the API is stateless). No tools in M1. A
-    ``ModelError`` is printed and the failed user turn is dropped, so the session goes
-    on. ``read`` and ``out`` are injectable for tests.
+    """Chat with the model until ``/exit``, ``/quit``, EOF or Ctrl-C, then print the session's
+    token usage.
     """
     stream = out if out is not None else sys.stdout
     history: list[Message] = []
@@ -137,28 +119,7 @@ async def _chat_and_close(client: ModelClient) -> None:
 
 
 def render_event(event: Event, out: TextIO = sys.stdout) -> None:
-    """Print one agent event to ``out`` in a short, human-readable form.
-
-    ``run_task`` calls it for each event it pulls from ``AgentCore.run_loop``. ``out``
-    is a parameter so tests can pass an ``io.StringIO`` and check what was printed.
-
-    Behaviour (one or a few lines per event; suggested format):
-        - ``StepStarted``: ``-- step N --``.
-        - ``ModelText``: the model's text.
-        - ``ToolCallRequested``: ``-> read_file(path="src/x.py")``.
-        - ``PermissionRequired``: the reason the policy asks; ``StdinApprover`` then
-          prompts.
-        - ``ToolFinished``: ``<- ok (123 chars)`` or ``<- error: <message>``. Do not
-          print whole file contents; show a short preview.
-        - ``Done``: the stop reason, the final answer and total token usage.
-        - ``Error``: the error message and token usage so far.
-
-    Edge cases:
-        - Use ``match event:`` with one ``case`` per class. Add a final ``case _`` that
-          fails loudly (or ``typing.assert_never``) so a new event type is not silently
-          ignored.
-        - Long single-line values (huge arguments): truncate for display.
-    """
+    """Print one agent event to ``out`` in a short, human-readable form."""
     raise NotImplementedError("TODO(Claude Code): after the event fields are decided")
 
 
@@ -166,40 +127,24 @@ class StdinApprover:
     """``Approver`` for the CLI: asks the user on the terminal whether a call may run."""
 
     async def approve(self, call: ToolCall) -> bool:
-        """Show the tool name and arguments and ask ``Allow? [y/N]``.
-
-        Behaviour:
-            - ``y`` / ``yes`` (any case) means allow; anything else, including an empty
-              line, means refuse. The default is the safe answer.
-            - ``input()`` blocks the event loop: use ``await asyncio.to_thread(...)``.
-            - EOF (Ctrl-Z / Ctrl-D) means refuse.
-        """
+        """Show the tool name and arguments and ask ``Allow? [y/N]``."""
         raise NotImplementedError("TODO(Claude Code): prompt on stdin")
 
 
 def build_registry(root: Path) -> ToolRegistry:
-    """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to
-    ``root``."""
+    """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to ``root``."""
     raise NotImplementedError("TODO(Claude Code): after ToolRegistry exists")
 
 
 def build_policy() -> PermissionPolicy:
     """The CLI's default policy: reading tools are ``Verdict.ALLOW``, everything else
     ``Verdict.ASK``.
-
-    Later this could come from a config file.
     """
     raise NotImplementedError("TODO(Claude Code): after PermissionPolicy exists")
 
 
 async def run_task(task: str, client: ModelClient, root: Path) -> None:
-    """Run the agent on ``task`` in ``root`` and print its events as they arrive.
-
-    Build an ``AgentCore`` from ``client``, ``build_registry(root)``, ``build_policy()``
-    and ``StdinApprover()``, and ``render_event`` each event from
-    ``async for event in core.run_loop(task)``. Import ``AgentCore`` inside this function
-    to keep ``harness chat`` start-up light.
-    """
+    """Run the agent on ``task`` in ``root`` and print its events as they arrive."""
     raise NotImplementedError("TODO(Claude Code): after AgentCore.run_loop exists")
 
 

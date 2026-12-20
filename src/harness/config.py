@@ -1,8 +1,4 @@
-"""Settings loaded from the environment and an optional ``.env`` file.
-
-Precedence (highest first): real environment variables, then ``.env``, then defaults.
-``load_dotenv`` never overrides variables that are already set, which gives that order.
-"""
+"""Settings loaded from the environment and an optional ``.env`` file."""
 
 from __future__ import annotations
 
@@ -62,20 +58,7 @@ def _get_positive_int(name: str, default: int) -> int:
 
 
 def load_settings(env_file: Path | None = None, *, provider: str | None = None) -> Settings:
-    """Load and validate settings.
-
-    Args:
-        env_file: Path to a ``.env`` file. If ``None``, ``python-dotenv`` searches for
-            ``.env`` starting from the current directory. A missing file is not an error.
-        provider: Overrides ``MODEL_PROVIDER`` (used by ``harness chat --provider``).
-
-    Returns:
-        A frozen ``Settings``.
-
-    Raises:
-        ConfigError: if the provider is unknown, or the selected provider is missing
-            what it needs (Gemini: API key and model; Ollama: model).
-    """
+    """Load and validate settings."""
     load_dotenv(dotenv_path=env_file or find_dotenv(usecwd=True), override=False)
 
     chosen = (provider or _get("MODEL_PROVIDER") or "gemini").lower()

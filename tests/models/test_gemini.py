@@ -1,5 +1,6 @@
-"""Tests for harness.models.gemini. A stand-in SDK client is injected; the real API is
-never called."""
+"""Tests for harness.models.gemini. A stand-in SDK client is injected; the real API is never
+called.
+"""
 
 from __future__ import annotations
 

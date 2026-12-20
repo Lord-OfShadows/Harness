@@ -16,7 +16,8 @@ RAW_ARGUMENTS_KEY = "_raw_arguments"
 
 class _Frozen(BaseModel):
     """Immutable (collections are tuples and read-only ``Mapping``s); unknown fields are an
-    error."""
+    error.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

@@ -1,9 +1,4 @@
-"""Client-side request budgeting for tight free-tier limits, plus usage tracking.
-
-Proactive (don't send a request we know will be rejected) beats reactive (send, get a
-429, back off). Retries in ``retry.py`` remain the safety net for when the estimate is
-wrong or another process shares the quota.
-"""
+"""Client-side request budgeting for tight free-tier limits, plus usage tracking."""
 
 from __future__ import annotations
 
@@ -38,8 +33,9 @@ class Reservation:
 
 
 class RateLimiter:
-    """Enforces requests/minute and tokens/minute (sliding 60 s windows) and
-    requests/day (a counter for this process) (D-18)."""
+    """Enforces requests/minute and tokens/minute (sliding 60 s windows) and requests/day (a
+    counter for this process) (D-18).
+    """
 
     def __init__(
         self,
@@ -64,15 +60,8 @@ class RateLimiter:
         self._lock = asyncio.Lock()
 
     async def acquire(self, estimated_tokens: int) -> Reservation:
-        """Wait until a request of ``estimated_tokens`` fits every budget, then reserve
-        it and return the reservation to pass to ``record``.
-
-        A request larger than the whole TPM budget is let through alone, once the window
-        is empty: otherwise it could never be sent.
-
-        Raises:
-            QuotaExhaustedError: the daily budget is used up (never waits for tomorrow).
-            ValueError: ``estimated_tokens`` is negative.
+        """Wait until a request of ``estimated_tokens`` fits every budget, then reserve it and
+        return the reservation to pass to ``record``.
         """
         if estimated_tokens < 0:
             raise ValueError(f"estimated_tokens must be >= 0, got {estimated_tokens}")
@@ -95,11 +84,8 @@ class RateLimiter:
                 await self._sleep(self._window[0].sent_at + WINDOW_SECONDS - now)
 
     def record(self, reservation: Reservation, usage: Usage) -> None:
-        """Replace the reservation's estimate with the actual token count, and add
-        ``usage`` to the session total. If the count is unknown, keep the estimate.
-
-        Raises:
-            RuntimeError: the reservation was already recorded.
+        """Replace the reservation's estimate with the actual token count, and add ``usage`` to
+        the session total. If the count is unknown, keep the estimate.
         """
         if reservation.recorded:
             raise RuntimeError("reservation already recorded")
@@ -142,10 +128,7 @@ def estimate_tokens(messages: list[Message], tools: list[ToolSpec] | None = None
 
 
 class RateLimitedClient(ModelClient):
-    """Wraps any ``ModelClient`` with retries (D-3) and, if given, the rate limiter.
-
-    ``limiter=None`` means retries only, e.g. for a local Ollama server with no quota.
-    """
+    """Wraps any ``ModelClient`` with retries (D-3) and, if given, the rate limiter."""
 
     def __init__(
         self,
@@ -176,11 +159,7 @@ class RateLimitedClient(ModelClient):
         messages: list[Message],
         tools: list[ToolSpec] | None = None,
     ) -> ModelResponse:
-        """Acquire budget, call the inner client, record usage; retry transient errors.
-
-        Budget is acquired once per *attempt*: every retry is a real request that counts
-        against the provider's limits (D-18).
-        """
+        """Acquire budget, call the inner client, record usage; retry transient errors."""
         limiter = self._limiter
         estimate = estimate_tokens(messages, tools) if limiter is not None else 0
 

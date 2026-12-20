@@ -18,15 +18,7 @@ RandomFn = Callable[[], float]
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """How aggressively to retry.
-
-    Attributes:
-        max_attempts: Total attempts including the first (5 = 1 try + 4 retries).
-        base_delay: Seconds; the backoff cap for the first retry, before jitter.
-        max_delay: Seconds; no computed backoff exceeds this.
-        max_retry_after: Seconds; the longest server-requested wait (``Retry-After``)
-            we are willing to honour. A longer one is re-raised at once.
-    """
+    """How aggressively to retry."""
 
     max_attempts: int = 5
     base_delay: float = 1.0
@@ -56,11 +48,7 @@ async def retry_async[T](
     sleep: SleepFn = asyncio.sleep,
     rng: RandomFn = random.random,
 ) -> T:
-    """Call ``fn`` until it succeeds, a non-retryable error occurs, or attempts run out.
-
-    ``fn`` is called afresh each attempt. After the last attempt the last error is
-    re-raised unchanged (D-3).
-    """
+    """Call ``fn`` until it succeeds, a non-retryable error occurs, or attempts run out."""
     if policy.max_attempts < 1:
         raise ValueError(f"max_attempts must be >= 1, got {policy.max_attempts}")
 
@@ -85,11 +73,7 @@ async def retry_async[T](
 
 
 def _delay_for(exc: Exception, attempt: int, policy: RetryPolicy, rng: RandomFn) -> float:
-    """The server's ``retry_after`` if it gave one we accept, else computed backoff.
-
-    Raises ``exc`` itself if the server asks for a longer wait than
-    ``policy.max_retry_after``: waiting less would only earn another 429.
-    """
+    """The server's ``retry_after`` if it gave one we accept, else computed backoff."""
     if isinstance(exc, RateLimitedError) and exc.retry_after is not None:
         if exc.retry_after > policy.max_retry_after:
             raise exc

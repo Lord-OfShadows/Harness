@@ -1,7 +1,4 @@
-"""Ollama adapter: talks to a local Ollama server's ``/api/chat`` endpoint over httpx.
-
-Plain HTTP on purpose (no ollama SDK) so you can see the exact JSON going over the wire.
-"""
+"""Ollama adapter: talks to a local Ollama server's ``/api/chat`` endpoint over httpx."""
 
 from __future__ import annotations
 
@@ -80,8 +77,9 @@ class OllamaClient(ModelClient):
 
     @staticmethod
     def _to_ollama_messages(messages: list[Message]) -> list[dict[str, Any]]:
-        """Harness messages to Ollama chat dicts. Tool results carry ``tool_name``,
-        since Ollama has no call ids to match on."""
+        """Harness messages to Ollama chat dicts. Tool results carry ``tool_name``, since Ollama
+        has no call ids to match on.
+        """
         out: list[dict[str, Any]] = []
         for message in messages:
             entry: dict[str, Any] = {"role": message.role, "content": message.content or ""}
@@ -113,11 +111,7 @@ class OllamaClient(ModelClient):
 
     @staticmethod
     def _from_ollama_response(body: dict[str, Any]) -> ModelResponse:
-        """Convert the ``/api/chat`` body to a ``ModelResponse``.
-
-        Raises:
-            ModelError: the body is missing ``message`` or has the wrong shape.
-        """
+        """Convert the ``/api/chat`` body to a ``ModelResponse``."""
         message = body.get("message")
         if not isinstance(message, dict):
             raise ModelError(f"Ollama response has no 'message' object: {body!r}")
@@ -191,8 +185,9 @@ def _stop_reason(reason: Any, *, has_calls: bool) -> StopReason:
 
 
 def _parse_arguments(value: Any) -> dict[str, Any]:
-    """Ollama sends arguments as an object; accept a JSON string too. Anything else
-    is kept under ``RAW_ARGUMENTS_KEY`` so validation reports it (D-12)."""
+    """Ollama sends arguments as an object; accept a JSON string too. Anything else is kept under
+    ``RAW_ARGUMENTS_KEY`` so validation reports it (D-12).
+    """
     if value is None:
         return {}
     if isinstance(value, dict):

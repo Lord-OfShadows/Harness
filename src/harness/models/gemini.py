@@ -1,8 +1,4 @@
-"""Gemini adapter: translates Harness types to and from the ``google-genai`` SDK.
-
-Privacy: free-tier requests may be used by Google to improve its products. Never send
-secrets or private code through this client.
-"""
+"""Gemini adapter: translates Harness types to and from the ``google-genai`` SDK."""
 
 from __future__ import annotations
 
@@ -40,8 +36,7 @@ from harness.types import (
 
 # Keys this adapter uses in provider_data (D-1). Nothing outside this module reads them.
 SIGNATURE_KEY = "gemini_thought_signature"
-"""Base64 thought signature of a function-call part (on ToolCall) or text part (on
-Message)."""
+"""Base64 thought signature of a function-call part (on ToolCall) or text part (on Message)."""
 REQUEST_TIMEOUT_MS = 120_000
 """Per-request timeout. The SDK default can wait far longer on a stuck connection."""
 
@@ -112,17 +107,7 @@ class GeminiClient(ModelClient):
     def _to_gemini_contents(
         messages: list[Message],
     ) -> tuple[str | None, list[gtypes.Content]]:
-        """Split out the system prompt and convert the rest to Gemini ``Content``s.
-
-        - Several system messages are joined with blank lines (D-19).
-        - Consecutive tool messages become one ``user`` turn, as Gemini expects all
-          results of one reply together.
-        - An assistant message with no text and no tool calls is skipped: Gemini rejects
-          a turn with no parts.
-
-        Raises:
-            InvalidRequestError: nothing left to send after removing system messages.
-        """
+        """Split out the system prompt and convert the rest to Gemini ``Content``s."""
         system_parts: list[str] = []
         contents: list[gtypes.Content] = []
         calls_by_id: dict[str, ToolCall] = {}
@@ -156,11 +141,7 @@ class GeminiClient(ModelClient):
 
     @staticmethod
     def _to_gemini_tools(tools: list[ToolSpec] | None) -> list[gtypes.Tool] | None:
-        """One ``Tool`` holding every declaration, or ``None`` when there are no tools.
-
-        Uses ``parameters_json_schema``, which takes full JSON Schema (including
-        ``additionalProperties``), rather than Gemini's own restricted ``Schema`` type.
-        """
+        """One ``Tool`` holding every declaration, or ``None`` when there are no tools."""
         if not tools:
             return None
         declarations = [
@@ -175,16 +156,7 @@ class GeminiClient(ModelClient):
 
     @staticmethod
     def _from_gemini_response(response: gtypes.GenerateContentResponse) -> ModelResponse:
-        """Convert a Gemini response to a ``ModelResponse``.
-
-        A blocked prompt (no candidates) or a safety stop is not an error: it returns an
-        empty or partial assistant message with ``StopReason.BLOCKED`` (D-19).
-
-        Raises:
-            MalformedToolCallError: the model produced an unusable tool call (retryable).
-            InvalidRequestError: Gemini says a thought signature is missing, which is a
-                bug in this adapter, so retrying cannot help.
-        """
+        """Convert a Gemini response to a ``ModelResponse``."""
         usage = _usage(response.usage_metadata)
         if not response.candidates:
             return ModelResponse(
@@ -231,8 +203,9 @@ class GeminiClient(ModelClient):
 
     @staticmethod
     def _map_error(exc: Exception) -> ModelError:
-        """Translate an SDK or network exception into a Harness error (D-3). 408 is a
-        server-side timeout, so it is retryable like a network timeout."""
+        """Translate an SDK or network exception into a Harness error (D-3). 408 is a server-side
+        timeout, so it is retryable like a network timeout.
+        """
         if isinstance(exc, gerrors.APIError):
             message = f"Gemini API error {exc.code}: {exc.message or exc.status or ''}".strip()
             code = exc.code

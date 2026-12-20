@@ -49,14 +49,7 @@ class ListDirTool(Tool[ListDirArgs]):
         self.root = root.resolve()
 
     async def run(self, args: ListDirArgs) -> str:
-        """One entry per line, sorted, directories marked with a trailing ``/``.
-
-        Noise directories (``NOISE_DIRS``) are hidden; other dotfiles are shown. An
-        empty directory says so. Past ``MAX_ENTRIES`` the rest are counted, not listed.
-
-        Raises:
-            ToolError: outside the repo, missing, or a file.
-        """
+        """One entry per line, sorted, directories marked with a trailing ``/``."""
         return await asyncio.to_thread(self._list, args.path)
 
     def _list(self, relative: str) -> str:

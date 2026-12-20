@@ -8,14 +8,7 @@ from harness.errors import ToolError
 
 
 def resolve_inside(root: Path, relative: str) -> Path:
-    """Resolve ``relative`` against ``root`` and check the result is still inside it.
-
-    ``root`` must already be resolved. ``..``, absolute paths and symlinks pointing
-    outside are all refused, because ``resolve()`` follows symlinks before the check.
-
-    Raises:
-        ToolError: the path is absolute or ends up outside ``root``.
-    """
+    """Resolve ``relative`` against ``root`` and check the result is still inside it."""
     if Path(relative).is_absolute():
         raise ToolError(f"{relative!r} is absolute; use a path relative to the repo root")
     target = (root / relative).resolve()

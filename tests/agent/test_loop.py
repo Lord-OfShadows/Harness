@@ -1,10 +1,4 @@
-"""Tests for harness.agent.loop.
-
-The constructor tests are complete. The ``run_loop`` tests are Arjun's: drive the loop
-with ``FakeModelClient`` (scripted replies), a registry with small test tools, a policy
-and ``AutoApprover``, then collect ``[e async for e in core.run_loop("task")]`` and
-check the events and ``client.calls``.
-"""
+"""Tests for harness.agent.loop."""
 
 from typing import cast
 
