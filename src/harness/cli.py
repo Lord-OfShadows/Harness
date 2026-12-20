@@ -1,8 +1,9 @@
 """Command-line entry point: ``harness chat`` and ``harness run``.
 
 Argument parsing, logging setup, error-to-exit-code mapping, building the client and
-the chat REPL are implemented. Rendering events and the stdin approver are stubs until
-the event fields are decided.
+the chat REPL are implemented. Rendering events, the stdin approver and ``run_task`` are
+Claude Code's to write once Arjun has decided the event fields and written
+``ToolRegistry``, ``PermissionPolicy`` and ``AgentCore.run_loop``.
 
 The CLI is one of two front-ends over the agent core (the API in M10 is the other). It
 owns everything terminal-related: printing events and asking the user for approval.
@@ -138,17 +139,19 @@ async def _chat_and_close(client: ModelClient) -> None:
 def render_event(event: Event, out: TextIO = sys.stdout) -> None:
     """Print one agent event to ``out`` in a short, human-readable form.
 
-    ``run_task`` calls it for each event it pulls from ``run_loop``. ``out`` is a
-    parameter so tests can pass an ``io.StringIO`` and check what was printed.
+    ``run_task`` calls it for each event it pulls from ``AgentCore.run_loop``. ``out``
+    is a parameter so tests can pass an ``io.StringIO`` and check what was printed.
 
-    Behaviour (one or a few lines per event; suggested format, adjust freely):
-        - ``RunStarted``: the task and the model name.
+    Behaviour (one or a few lines per event; suggested format):
         - ``StepStarted``: ``-- step N --``.
-        - ``ModelReplied``: the model's text, if any.
-        - ``ToolCallStarted``: ``-> read_file(path="src/x.py")``.
-        - ``ToolCallFinished``: ``<- ok (123 chars)`` or ``<- error: <message>``. Do not
+        - ``ModelText``: the model's text.
+        - ``ToolCallRequested``: ``-> read_file(path="src/x.py")``.
+        - ``PermissionRequired``: the reason the policy asks; ``StdinApprover`` then
+          prompts.
+        - ``ToolFinished``: ``<- ok (123 chars)`` or ``<- error: <message>``. Do not
           print whole file contents; show a short preview.
-        - ``RunFinished``: the stop reason, the final answer and total token usage.
+        - ``Done``: the stop reason, the final answer and total token usage.
+        - ``Error``: the error message and token usage so far.
 
     Edge cases:
         - Use ``match event:`` with one ``case`` per class. Add a final ``case _`` that
@@ -156,7 +159,7 @@ def render_event(event: Event, out: TextIO = sys.stdout) -> None:
           ignored.
         - Long single-line values (huge arguments): truncate for display.
     """
-    raise NotImplementedError("TODO(Arjun): print one event")
+    raise NotImplementedError("TODO(Claude Code): after the event fields are decided")
 
 
 class StdinApprover:
@@ -171,13 +174,13 @@ class StdinApprover:
             - ``input()`` blocks the event loop: use ``await asyncio.to_thread(...)``.
             - EOF (Ctrl-Z / Ctrl-D) means refuse.
         """
-        raise NotImplementedError("TODO(Arjun): prompt on stdin")
+        raise NotImplementedError("TODO(Claude Code): prompt on stdin")
 
 
 def build_registry(root: Path) -> ToolRegistry:
     """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to
     ``root``."""
-    raise NotImplementedError("TODO(Arjun): register the built-in tools")
+    raise NotImplementedError("TODO(Claude Code): after ToolRegistry exists")
 
 
 def build_policy() -> PermissionPolicy:
@@ -186,18 +189,18 @@ def build_policy() -> PermissionPolicy:
 
     Later this could come from a config file.
     """
-    raise NotImplementedError("TODO(Arjun): build the default policy")
+    raise NotImplementedError("TODO(Claude Code): after PermissionPolicy exists")
 
 
 async def run_task(task: str, client: ModelClient, root: Path) -> None:
     """Run the agent on ``task`` in ``root`` and print its events as they arrive.
 
-    Build ``build_registry(root)``, ``build_policy()`` and ``StdinApprover()``, pass them
-    to ``harness.agent.loop.run_loop``, and ``render_event`` each event from
-    ``async for event in run_loop(...)``. Import ``run_loop`` inside this function if you
-    want to keep ``harness chat`` start-up light.
+    Build an ``AgentCore`` from ``client``, ``build_registry(root)``, ``build_policy()``
+    and ``StdinApprover()``, and ``render_event`` each event from
+    ``async for event in core.run_loop(task)``. Import ``AgentCore`` inside this function
+    to keep ``harness chat`` start-up light.
     """
-    raise NotImplementedError("TODO(Arjun): wire the agent and run it")
+    raise NotImplementedError("TODO(Claude Code): after AgentCore.run_loop exists")
 
 
 def _build_parser() -> argparse.ArgumentParser:

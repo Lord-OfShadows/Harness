@@ -22,7 +22,50 @@ Every design choice works within a ₹0 budget: the Gemini free tier (tight per-
 
 ## 2. The loop
 
-TODO: Arjun
+Harness runs a reason → act → observe loop. The model never executes
+anything: it only returns text or a request to call a tool. The agent
+core is the program that runs tools and decides when to stop.
+
+    user input
+        │
+        ▼
+    ┌─► call model (messages + tool schemas)
+    │       │
+    │       ├── no tool calls ──► final answer, stop
+    │       │
+    │       ▼
+    │   for each tool call:
+    │       permission check (allow / ask / deny)
+    │       run tool, or record the denial
+    │       append the result to messages
+    │       │
+    └───────┘
+
+**Reason.** Each turn, the core sends the model the full message history
+plus the schemas of the available tools. The model is stateless; the
+message list *is* the conversation, and the core resends it every time.
+The model replies with text, one or more tool calls, or both.
+
+**Act.** For each tool call, the core asks the permission policy. `allow`
+runs the tool; `deny` refuses it; `ask` hands the decision to the
+front-end through an injected `Approver`, so the core never talks to the
+user directly. Tools never raise: a failure becomes an error result.
+
+**Observe.** Every tool call gets a result message linked to it by call
+id, including failures and denials, so the model can see what happened
+and change course. All results from one reply are appended before the
+model is called again.
+
+**Stopping.** The loop ends when:
+- the model replies with no tool calls (`Done`, finished)
+- it reaches `max_steps` model calls (default 20; `Done`)
+- `max_errors_in_a_row` tool results in a row are errors (default 3; `Done`)
+- the model call itself fails after retries (emits `Error`)
+
+The core reports everything as events (`StepStarted`, `ModelText`,
+`ToolCallRequested`, `PermissionRequired`, `ToolFinished`, `Done`,
+`Error`) and never prints or reads input. Every run ends with exactly one
+`Done` or `Error` (D-23, D-24).
 
 ## 3. Components
 
@@ -38,15 +81,15 @@ Each component owns one job and depends only on the components below it. The rul
 
 ### Agent core (`harness/agent/`, M2)
 
-- Runs the loop (section 2) over a `ModelClient` and a tool registry, with stop conditions and a maximum step count.
-- A tool failure is returned to the model as a tool result, not raised, so the model can react to it. [ASSUMPTION: only the model layer's non-retryable errors and quota exhaustion end a run.]
-- It **never touches the terminal or HTTP.** `run_loop` is an async generator that yields events (run started, step started, model replied, tool call started and finished, run finished). Each event has a `type` field, so its JSON is self-describing (D-5). It asks an injected approver whenever the permission policy says "ask".
+- Runs the loop (section 2) over a `ModelClient` and a tool registry, with the stop conditions listed there.
+- A tool failure is returned to the model as a tool result, not raised, so the model can react to it. A model call that still fails after retries ends the run with an `Error` event; any other exception is a bug and propagates (D-24).
+- It **never touches the terminal or HTTP.** `AgentCore` is built once with a client, registry, policy, approver and limits; `AgentCore.run_loop(task)` is an async generator that yields the events listed in section 2. Each event has a `type` field, so its JSON is self-describing (D-5). It asks the injected approver whenever the permission policy says "ask" (D-24).
 - Tracing (`harness/tracing/`, M2–3) writes a JSON trace of each run's events, which a replay command can step through.
 
 ### Tools and permissions (`harness/tools/`, M3)
 
 - **Registry:** maps a tool name to its implementation and its `ToolSpec`. The spec's input schema is generated from a Pydantic model, so the JSON Schema sent to the model and the validation of the model's arguments come from one source.
-- **Built-in tools:** `read_file` and `list_dir` first (stubbed), then `edit_file`, `grep` and `run_tests`, all limited to the target repository. [ASSUMPTION: the paths a tool may touch are checked against the repo root in the registry or in each tool, not trusted from the model.]
+- **Built-in tools:** `read_file` and `list_dir` first, then `edit_file`, `grep` and `run_tests`, all limited to the target repository. Each tool resolves paths through one helper that refuses anything outside the repo root (D-22).
 - **Permission policy:** before running a call, the policy returns a decision: a verdict (*allow*, *ask* or *deny*) and a short reason (D-6). "Ask" goes to the approver the front-end injected. A denied call is returned to the model as a tool result that includes the reason, so it can change approach.
 - **Failures never escape the registry:** unknown tools, invalid arguments, `ToolError` and unexpected exceptions all become error results. Bugs are logged with their traceback, and the model gets a short message (D-8).
 - Tools served over MCP go through the same registry and policy as built-in ones. [ASSUMPTION]
@@ -69,7 +112,7 @@ Each component owns one job and depends only on the components below it. The rul
 
 ## 4. One core, two front-ends
 
-The CLI and the API are thin layers over the same agent core. The core is a function of its inputs: a task, a `ModelClient`, a tool registry, a permission policy, an event sink and an approver. It has no `print`, no `input()` and no HTTP code.
+The CLI and the API are thin layers over the same agent core. The core is a function of its inputs: a task, a `ModelClient`, a tool registry, a permission policy and an approver. Its only output is the stream of events it yields. It has no `print`, no `input()` and no HTTP code.
 
 | Concern | CLI | API |
 |---|---|---|

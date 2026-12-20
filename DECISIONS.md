@@ -18,10 +18,10 @@ A log of design decisions: what was chosen, what else was considered, and why. N
 
 ## Already in the code (confirm or change)
 
-The scaffold could not be written without these. They are **proposed**: Arjun reviews each one, rewrites the "Why" in his own words, and marks it accepted or changes it.
+The scaffold could not be written without these. Arjun accepted them on 2026-12-20.
 
 ### D-1: Own message types, translated at the edge
-- **Status:** proposed (revised 2026-12-18)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18)
 - **Date:** 2026-12-18
 - **Decision:** All of Harness uses the types in `harness/types.py`. Only the adapters (`models/gemini.py`, `models/ollama.py`) know provider types. `ToolCall` and `Message` each carry an opaque `provider_data: dict[str, Any]` field (default empty). Adapters store provider-only data there when translating inward and restore it unchanged when translating outward. Nothing outside the adapters reads or writes it.
 - **Alternatives:** use Gemini's SDK types everywhere; use an OpenAI-style dict format as the common format; drop provider-only fields during translation.
@@ -29,14 +29,14 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Revised:** added `provider_data` so Gemini thought signatures survive the round trip.
 
 ### D-2: `ModelClient` is an ABC, not a `Protocol`
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** `ModelClient` (`models/base.py`) is an abstract base class.
 - **Alternatives:** `typing.Protocol` (structural typing, no inheritance needed).
 - **Why:** a subclass that forgets `generate` fails when it is created, not at its first call. Every client is written in this repo, so requiring inheritance costs nothing.
 
 ### D-3: Retry and rate limiting wrap the client instead of living in adapters
-- **Status:** proposed (revised 2026-12-18)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18)
 - **Date:** 2026-12-18
 - **Decision:** `RateLimitedClient` wraps any `ModelClient` and adds the rate limiter and retries. Adapters make one request and map provider errors into two kinds: `RetryableModelError` (429 rate limit, 5xx, timeouts, connection errors) and `ModelError` (everything else, e.g. 400 bad request, auth failure). The wrapper retries only `RetryableModelError`, with exponential backoff, honouring a `Retry-After` hint when the provider gives one. After the last attempt it re-raises the last `RetryableModelError`, which is a `ModelError`, so callers catch `ModelError` and can still tell rate limits from server errors.
 - **Alternatives:** retry inside each adapter; retry in the agent loop; retry every error.
@@ -51,15 +51,15 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Why:** the CLI and the API (M10) can share one core, and tests can run the loop with a list of events and a scripted approver. Retrofitting this later would mean rewriting the loop.
 
 ### D-5: Events are yielded from an async generator, typed as a discriminated union
-- **Status:** proposed (revised 2026-12-18, replaces the callback placeholder)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18, replaces the callback placeholder)
 - **Date:** 2026-12-18
 - **Decision:** `run_loop(...) -> AsyncIterator[Event]`, an async generator. The core stays async, like the rest of the codebase (model client, retry, rate limiter, tools, approver). Each event is a Pydantic model with a `type: Literal[...]` field (e.g. `type: Literal["tool_result"]`), and `Event` is the union of them, discriminated on `type`.
 - **Alternatives:** a callback (`on_event: Callable[[Event], None]`); a sync generator with a sync core; an `asyncio.Queue`; a plain union with no `type` field.
 - **Why:** a generator is already an iterator: the CLI loops over it with `async for`, tests collect it with `[e async for e in run_loop(...)]`, and the API can pass it straight to FastAPI's `StreamingResponse` for SSE. A callback would need a queue to become a stream. A sync generator was considered, but every layer it calls is already async (`await client.generate`, `await registry.execute`, `await approver.approve`), and a sync generator cannot await. It would have to start its own event loop, which fails inside FastAPI's running loop. Going sync would mean converting the whole M1 scaffold. The `type` field makes every event self-describing JSON for traces and the API. Deciding this now is free, because the loop has not been written yet. Changing it later means rewriting the loop and its tests.
-- **Revised:** callback replaced by an async generator (a sync generator was the first draft, dropped because the scaffold is async); `type` field added now instead of in M2.
+- **Revised:** callback replaced by an async generator (a sync generator was the first draft, dropped because the scaffold is async); `type` field added now instead of in M2. 2026-12-20: `run_loop` is now a method of `AgentCore` (D-24), and the events were renamed (D-23).
 
 ### D-6: The policy decides; the approver asks
-- **Status:** proposed (revised 2026-12-18)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18)
 - **Date:** 2026-12-18
 - **Decision:** `PermissionPolicy.decide(call)` returns a `Decision(verdict, reason)`, where `verdict` is `ALLOW`, `ASK` or `DENY` and `reason` is a short human-readable string. Only for `ASK` does the loop call `Approver.approve(call)`, supplied by the front-end. When a call is denied (by the policy or the user), the tool result sent to the model includes the reason.
 - **Alternatives:** one object that both decides and prompts; the policy returning a bool; returning the verdict without a reason.
@@ -67,7 +67,7 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Revised:** `decide()` returns a reason with the verdict.
 
 ### D-7: `Approver` is a `Protocol`; `Tool` is a generic ABC; Python 3.12+
-- **Status:** proposed (revised 2026-12-18)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18)
 - **Date:** 2026-12-18
 - **Decision:** `Approver` is a `typing.Protocol`. `Tool[A: BaseModel]` is an ABC that is generic over its argument model, so `run(args: A)` gets the exact type. The project requires Python 3.12 or newer (`requires-python = ">=3.12"` in `pyproject.toml`).
 - **Alternatives:** both ABCs; `Tool.run(args: BaseModel)` with `# type: ignore[override]` in each tool; `TypeVar`-based generics to support Python 3.11.
@@ -75,7 +75,7 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 - **Revised:** Python 3.12+ requirement made explicit.
 
 ### D-8: Tools raise `ToolError`; the registry turns every failure into a result
-- **Status:** proposed (revised 2026-12-18)
+- **Status:** accepted 2026-12-20 (revised 2026-12-18)
 - **Date:** 2026-12-18
 - **Decision:** tools raise `ToolError` for expected failures. `ToolRegistry.execute` always returns a `ToolResult` and never raises. Unknown tools, invalid arguments and `ToolError` become error results with their message. Any other exception (a bug in a tool) also becomes an error result with a short message ("internal error in <tool>"), and its full traceback is logged.
 - **Alternatives:** tools return error results themselves; exceptions propagate to the loop; catch only `ToolError` and let bugs crash the run.
@@ -149,14 +149,14 @@ The scaffold could not be written without these. They are **proposed**: Arjun re
 Implemented by Claude Code under the new split of work; proposed for Arjun to confirm.
 
 ### D-17: Full-jitter backoff; honour `Retry-After` up to a limit
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** the wait before retry *n* is `random() * min(max_delay, base_delay * 2**(n-1))` ("full jitter"). When a 429 carries a server delay (`RateLimitedError.retry_after`), wait exactly that long instead, even beyond `max_delay`, up to `RetryPolicy.max_retry_after` (120 s). A longer requested wait re-raises the error at once.
 - **Alternatives:** equal or decorrelated jitter; capping `retry_after` at `max_delay`; ignoring `retry_after`.
 - **Why:** full jitter spreads out clients that failed together the most, for the least code. Waiting less than the server asked for just earns another 429 and wastes an attempt. But a server asking for minutes means retrying now is pointless, so the run should hear about it instead of hanging.
 
 ### D-18: Sliding-window rate limiter with reservations, acquired per attempt
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** RPM and TPM use sliding 60-second windows; RPD is a counter for this process. `acquire(estimate)` waits until a request fits, then returns a `Reservation`; `record(reservation, usage)` swaps the estimate for the real token count (or keeps the estimate when usage is unknown, D-14), and recording twice is an error. The estimate is about 4 characters per token over message text, tool-call arguments and tool specs. A request bigger than the whole TPM budget is sent alone once the window is empty. `RateLimitedClient` acquires once per *attempt*, so every retry is counted.
 - **Alternatives:** token bucket; fixed windows; `record(usage)` updating "the most recent reservation"; acquiring once per call; rejecting oversized requests.
@@ -164,7 +164,7 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 - **Cost:** the daily counter only covers this process. Two runs on the same day each think they have the full budget; the provider's daily-quota 429 (mapped to `QuotaExhaustedError`, D-19) is the backstop.
 
 ### D-19: Gemini adapter translation rules
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:**
   - Several system messages are joined with blank lines into `system_instruction`.
@@ -182,7 +182,7 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 - **Revised:** 2026-12-18: 120 s timeout, 408 as a timeout, unusable tool calls retried, missing signature as a bug.
 
 ### D-20: Ollama adapter, and retries without a rate limiter for local models
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** plain httpx to `/api/chat` with `stream: false`. Tool results carry `tool_name` (Ollama has no call ids), and call ids are generated locally. Arguments arrive as an object; a JSON string is parsed too, and anything unparseable goes under `RAW_ARGUMENTS_KEY` (D-12). `done_reason` `length` → `MAX_TOKENS`. Errors: timeouts, connection refused and other transport failures → `ModelTimeoutError` (retryable, D-3); 404 → `InvalidRequestError` with an "is the model pulled?" hint; other 4xx → `InvalidRequestError`; 5xx → `ServerError`. `RateLimitedClient` accepts `limiter=None`, and `harness chat` gives Ollama retries only. `ModelClient` gained a default no-op `aclose()` so the CLI can always close its client.
 - **Alternatives:** the `ollama` Python SDK; a rate limiter with huge limits for Ollama; no retries for Ollama.
@@ -190,14 +190,14 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 - **Cost:** with Ollama not running, a turn takes about 15 s of retries before the error appears. Ollama matches a result to its call only by `tool_name` and order, so parallel calls to the *same* tool in one reply (say, two `read_file` calls) can't be told apart by the model except by the order of the results. Harness keeps results in call order, but a model may still mix them up.
 
 ### D-21: `harness chat` settings and behaviour
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** Gemini limits come from `GEMINI_RPM` / `GEMINI_TPM` / `GEMINI_RPD`, defaulting to 10 / 250,000 / 250. `.env` is searched from the current directory upwards. Input is read with a plain blocking `input()`. A failed turn is printed and dropped from the history; blocked and cut-off replies are labelled; token totals are printed on exit.
 - **Alternatives:** hard-coded limits; `asyncio.to_thread(input)`.
 - **Why:** free-tier limits differ per model and change often, so they belong in config, with low defaults that fail safe. Nothing else runs while waiting for the user, so blocking is harmless, and it lets Ctrl-C work: a thread blocked in `input()` keeps the process alive after Ctrl-C until Enter is pressed.
 
 ### D-22: `read_file` and `list_dir` behaviour
-- **Status:** proposed
+- **Status:** accepted 2026-12-20
 - **Date:** 2026-12-18
 - **Decision:** both resolve paths through one helper that refuses absolute paths and anything that resolves outside the repo root (`..`, symlinks). `read_file` returns the whole file, refusing files over 200 KB, files that aren't UTF-8, and files that may hold secrets: `.env` and `.env.*` (but not `.env.example`), `*.pem` and `*.key`. The secret check runs on the resolved name, so a symlink to `.env` is refused too, and runs before the existence check, so it doesn't reveal whether the file exists. `list_dir` is non-recursive, sorted, marks directories with `/`, hides cache and dependency directories (`.git`, `.venv`, `__pycache__`, `node_modules`, tool caches) but shows other dotfiles, says "(empty directory)" when empty, and lists at most 500 entries. File work runs in `asyncio.to_thread`.
 - **Alternatives:** line ranges for `read_file`; truncating big files; recursive listing; honouring `.gitignore`.
@@ -211,11 +211,19 @@ Answer each in its own entry above when you decide. The docstrings in the code l
 
 ### M2: agent core
 - Event fields: step number, timestamp, run id?
-- Stop conditions and stop reasons.
 - Parallel or sequential tool calls from one reply?
-- Which errors end a run, and does `run_loop` return a value?
+- The system prompt: what it says and where it lives.
 
 ### M3: tools and permissions
 - Default decision for tools without a rule: `ASK` or `DENY`?
 - Do rules look at arguments (e.g. deny reading `.env`)?
 - Where is long tool output truncated: in the registry, or in context management (M7)?
+
+---
+
+## Quick log
+
+Short entries, per the Working rules in CLAUDE.md: date — decision — one-line reason. Promote one to a full entry if it needs alternatives spelled out.
+
+- **D-23:** 2026-12-20 — Events are `StepStarted`, `ModelText`, `ToolCallRequested`, `PermissionRequired`, `ToolFinished`, `Done`, `Error`; every run ends with exactly one `Done` or `Error`, as the last event; the rule's "ToolResult" event is named `ToolFinished` — matches Arjun's Working rules and ARCHITECTURE.md section 2, and `ToolResult` is already the core type the event carries.
+- **D-24:** 2026-12-20 — `AgentCore` holds client, registry, policy, approver, `max_steps` (20) and `max_errors_in_a_row` (3, counting denials and refusals, reset by a success); `run_loop(task)` is its async-generator method; `ModelError` from the model yields `Error`, other exceptions propagate — the CLI and API build the core once and run tasks on it, limits are checked at construction, and hiding bugs as `Error` events would make them hard to find.

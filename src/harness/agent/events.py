@@ -9,12 +9,26 @@ TODO(Arjun): decide the fields of every class below, as with ``harness/types.py`
 docstrings list the questions to answer; they do not prescribe the answers. Log the
 choices in DECISIONS.md.
 
-Already decided (D-5):
-- ``run_loop`` is an async generator that yields these events; there is no callback.
+Already decided:
+- ``AgentCore.run_loop`` is an async generator that yields these events; there is no
+  callback (D-5).
 - Each event has a ``type: Literal[...]`` field with a default, so the JSON form is
-  self-describing (``{"type": "tool_call_finished", ...}``) for traces and SSE.
-  ``Event`` is the union of all of them, discriminated on ``type``: Pydantic picks the
-  right class straight from the ``type`` value when parsing JSON.
+  self-describing (``{"type": "tool_finished", ...}``) for traces and SSE. ``Event`` is
+  the union of all of them, discriminated on ``type`` (D-5).
+- The names follow the Working rules in CLAUDE.md. The rule's "ToolResult" event is
+  ``ToolFinished`` here, because ``harness.types.ToolResult`` is the type it carries
+  (D-23).
+- Every run ends with exactly one ``Done`` or ``Error``, and it is the last event (D-23).
+
+Order of events in one run::
+
+    StepStarted
+      ModelText            (if the reply has text)
+      ToolCallRequested    (once per tool call in the reply)
+        PermissionRequired (only when the policy says ASK)
+        ToolFinished       (every requested call gets one, denied or not)
+    StepStarted ...
+    Done | Error
 
 Open questions that apply to all events:
 - Common fields: does every event carry a step number? A timestamp? A run id (the API
@@ -30,82 +44,109 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, TypeAdapter
 
 
-class RunStarted(BaseModel):
-    """The run has begun, before the first model call.
-
-    Questions to answer when choosing fields:
-    - Does it carry the task text, the model name (``ModelClient.name``) and the tool
-      names, so a trace is understandable on its own?
-    - Does it carry the limits in force (max steps)?
-    """
-
-    type: Literal["run_started"] = "run_started"
-
-
 class StepStarted(BaseModel):
-    """One iteration of the loop is starting: the harness is about to call the model.
+    """One iteration of the loop is starting: the core is about to call the model.
 
     Questions to answer when choosing fields:
-    - Step number: does it start at 0 or 1, and is it the same number the max-steps
-      limit is counted against?
+    - Step number: does it start at 0 or 1, and is it the same number ``max_steps`` is
+      counted against?
+    - Should the first step also carry the task, the model name (``ModelClient.name``)
+      and the tool names, so a trace is understandable on its own? Or is that a
+      separate ``RunStarted`` event?
     """
 
     type: Literal["step_started"] = "step_started"
 
 
-class ModelReplied(BaseModel):
-    """The model returned a response for this step.
+class ModelText(BaseModel):
+    """The model's reply for this step contained text (its "reasoning" in ReAct terms,
+    or the final answer).
 
     Questions to answer when choosing fields:
-    - Do you include the model's text (its "reasoning" in ReAct terms) so the CLI can
-      show it, or only a summary?
-    - Do you include this call's ``Usage``, so front-ends can show token totals live?
+    - Only the text, or also this call's ``Usage`` so front-ends can show token totals
+      live?
+    - Is it emitted when the text is empty or whitespace only?
     """
 
-    type: Literal["model_replied"] = "model_replied"
+    type: Literal["model_text"] = "model_text"
 
 
-class ToolCallStarted(BaseModel):
-    """The harness is about to run one tool call (after the permission check passed).
+class ToolCallRequested(BaseModel):
+    """The model asked for one tool call. Emitted once per call, before the permission
+    check.
 
     Questions to answer when choosing fields:
-    - Carry the whole ``ToolCall``, or only its id, name and arguments?
-    - Should the permission decision (allow, or ask-then-approved) be recorded here, or
-      in a separate ``PermissionDecided`` event?
+    - Carry the whole ``ToolCall``, or only its id, name and arguments? (``provider_data``
+      is adapter-only, D-1; front-ends have no use for it.)
+    - Should the policy's ``Decision`` be recorded here, or only in ``ToolFinished``?
     """
 
-    type: Literal["tool_call_started"] = "tool_call_started"
+    type: Literal["tool_call_requested"] = "tool_call_requested"
 
 
-class ToolCallFinished(BaseModel):
-    """One tool call has finished, successfully or not.
+class PermissionRequired(BaseModel):
+    """The policy returned ``ASK`` for a call. Emitted just before the core awaits
+    ``Approver.approve(call)``.
+
+    The answer comes back through the injected ``Approver``, not through this event
+    (D-6). The CLI may use this event to show context before ``StdinApprover`` prompts;
+    the API can tell its client that a run is waiting.
+
+    Questions to answer when choosing fields:
+    - The call id (to link it to ``ToolCallRequested``) and the decision's reason?
+    - Is the approver's answer reported in its own event, or only visible from the
+      ``ToolFinished`` that follows (an error result when refused)?
+    """
+
+    type: Literal["permission_required"] = "permission_required"
+
+
+class ToolFinished(BaseModel):
+    """One tool call is settled: it ran (successfully or not), or it was denied or
+    refused. Every ``ToolCallRequested`` gets exactly one ``ToolFinished``.
 
     Questions to answer when choosing fields:
     - Carry the whole ``ToolResult``? Tool output can be large (a whole file): does the
       event carry it all, or a truncated preview for display?
     - Do you record how long the tool took?
-    - A denied call never runs. Is that a ``ToolCallFinished`` with an error result, or
-      a separate event?
+    - How does a front-end tell "ran and failed" from "denied" from "refused by the
+      user"? A field, or only the result text?
     """
 
-    type: Literal["tool_call_finished"] = "tool_call_finished"
+    type: Literal["tool_finished"] = "tool_finished"
 
 
-class RunFinished(BaseModel):
-    """The run is over. Always the last event of a run.
+class Done(BaseModel):
+    """The run ended normally. Always the last event of the run when there is no
+    ``Error``.
+
+    Stop reasons (D-24): the model replied without tool calls (finished),
+    ``max_steps`` was reached, or ``max_errors_in_a_row`` error results came in a row.
 
     Questions to answer when choosing fields:
-    - Why did it stop: final answer, max steps reached, model error, cancelled? An enum
-      or ``Literal`` of stop reasons? (This ties to the M2 stop-conditions decision.)
-    - The final answer text, when there is one.
-    - Total ``Usage`` and number of steps for the run.
+    - The stop reason as a ``Literal`` or ``StrEnum``?
+    - The final answer text, when there is one (it is also in the last ``ModelText``)?
+    - Total ``Usage`` and the number of steps for the run.
     """
 
-    type: Literal["run_finished"] = "run_finished"
+    type: Literal["done"] = "done"
+
+
+class Error(BaseModel):
+    """The run ended because the model call failed after retries (a ``ModelError``).
+    Always the last event of the run when emitted.
+
+    Questions to answer when choosing fields:
+    - The error message, and its class name (``QuotaExhaustedError`` tells the user
+      something different from ``AuthenticationError``)?
+    - Total ``Usage`` and steps so far, as in ``Done``?
+    """
+
+    type: Literal["error"] = "error"
 
 
 Event = Annotated[
-    RunStarted | StepStarted | ModelReplied | ToolCallStarted | ToolCallFinished | RunFinished,
+    StepStarted | ModelText | ToolCallRequested | PermissionRequired | ToolFinished | Done | Error,
     Field(discriminator="type"),
 ]
 """Every event the core can emit, discriminated on ``type`` (D-5)."""
