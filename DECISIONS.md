@@ -259,8 +259,7 @@ Implemented by Claude Code under the new split of work; proposed for Arjun to co
 Answer each in its own entry above when you decide. The docstrings in the code list the details.
 
 ### M2: agent core
-- Parallel or sequential tool calls from one reply?
-- The system prompt: what it says and where it lives.
+- The API's approver for "ask" (auto-deny, allow-list, pause-and-approve): decide in M10.
 
 ### M3: tools and permissions
 - Do rules look at arguments (e.g. allow `edit_file` only under `src/`)? For now `read_file` itself refuses secrets (D-22).
@@ -277,3 +276,7 @@ Short entries, per the Working rules in CLAUDE.md: date — decision — one-lin
 - **D-32:** 2026-12-28 — `ToolRegistry.execute` checks in order: unknown tool (lists the available ones), unparseable JSON arguments (`RAW_ARGUMENTS_KEY`, says so with the raw text), Pydantic validation (`field: message` pairs, no URLs or input echo), then `ToolError` (its message) and any other `Exception` (`internal error in <tool>`, traceback logged); output is not truncated — each message tells the model exactly what to fix, and truncation belongs to M7 (D-30).
 - **D-33:** 2026-12-28 — `PermissionPolicy` maps tool name to `Verdict` (copied at construction), default `ASK`; reasons read `rule for read_file: allow` / `no rule for run_tests; default is ask`; the CLI allows `read_file` and `list_dir` and asks for everything else — `ASK` fails safe for MCP tools that arrive with no rule, and per-rule reason text can come later if a rule needs explaining.
 - **D-34:** 2026-12-28 — The CLI prints one line per event (tool output as a size or a 120-char preview, arguments shortened to 60 chars each and 200 per call); `StdinApprover` allows only `y`/`yes`, and anything else, an empty line or EOF refuses — the terminal stays readable on large files, and refusing is the safe default.
+- **D-35:** 2026-12-28 — Tool calls from one reply run one at a time, in order — an `ASK` prompt can't be interleaved with other calls, results stay in call order for free, and today's tools are fast file reads; revisit with `asyncio.gather` for allowed calls if `run_tests`-style tools make it slow.
+- **D-36:** 2026-12-28 — The system prompt is `SYSTEM_PROMPT` in `agent/loop.py`, overridable through `AgentCore(system_prompt=...)`; it tells the model to look before answering, use repo-relative paths, react to errors, and finish with a reply that has no tool calls — one place to read and change it, and tests and evals can swap it.
+- **D-37:** 2026-12-28 — A call to an unknown tool skips the policy and goes straight to the registry, which returns an error listing the real tools (`outcome="failed"`) — asking the user to approve a tool that doesn't exist is pointless, and the default `ASK` would otherwise prompt for every typo.
+- **D-38:** 2026-12-28 — The error counter is checked after all calls of a reply have settled (so every `ToolCallRequested` still gets its `ToolFinished`); `Error.steps` counts the step whose model call failed; `run_task` returns `False` after `Error`, and `harness run` then exits with code 1 — keeps the event contract intact, and scripts can tell a failed run from a finished one.

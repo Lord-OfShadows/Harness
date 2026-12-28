@@ -1,32 +1,45 @@
-"""The agent core: reason -> act -> observe until the task is done (Milestone 2).
-
-``AgentCore`` holds what a run needs (model client, tool registry, permission policy,
-approver, limits). ``run_loop(task)`` runs one task and yields events. The CLI and the
-API build an ``AgentCore`` and iterate over ``run_loop``; neither knows how the loop
-works inside.
-
-Only the constructor is implemented. ``run_loop`` is Arjun's (see CLAUDE.md, "Working
-rules"); its tests are stubbed in ``tests/agent/test_loop.py``.
-"""
+"""The agent core: reason -> act -> observe until the task is done (D-5, D-23, D-24, D-35)."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncGenerator, AsyncIterator
 
-from harness.agent.events import Event
+from harness.agent.events import (
+    Done,
+    Error,
+    Event,
+    ModelText,
+    PermissionRequired,
+    RunStopReason,
+    StepStarted,
+    ToolCallRequested,
+    ToolFinished,
+    ToolOutcome,
+)
+from harness.errors import ModelError
 from harness.models.base import ModelClient
-from harness.tools.permissions import Approver, PermissionPolicy
+from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
+from harness.types import Message, ToolCall, ToolResult, Usage
 
 DEFAULT_MAX_STEPS = 20
 DEFAULT_MAX_ERRORS_IN_A_ROW = 3
+
+SYSTEM_PROMPT = """\
+You are a coding agent working in a software repository. Use the tools to look at \
+the code before you answer; do not guess file contents.
+
+- Paths are relative to the repository root.
+- If a tool returns an error, read it and change your approach instead of repeating \
+the same call.
+- When you are done, reply with your final answer and no tool calls. Be concise."""
 
 
 class AgentCore:
     """Runs tasks with one model client, tool registry, policy and approver.
 
-    One ``AgentCore`` can run several tasks one after another; each ``run_loop`` call
-    starts a fresh history. It keeps no per-run state on ``self``.
+    Keeps no per-run state, so one core can run several tasks one after another.
 
     Raises:
         ValueError: if ``max_steps`` or ``max_errors_in_a_row`` is below 1.
@@ -41,6 +54,7 @@ class AgentCore:
         approver: Approver,
         max_steps: int = DEFAULT_MAX_STEPS,
         max_errors_in_a_row: int = DEFAULT_MAX_ERRORS_IN_A_ROW,
+        system_prompt: str = SYSTEM_PROMPT,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"max_steps must be at least 1, got {max_steps}")
@@ -52,62 +66,110 @@ class AgentCore:
         self.approver = approver
         self.max_steps = max_steps
         self.max_errors_in_a_row = max_errors_in_a_row
+        self.system_prompt = system_prompt
 
-    async def run_loop(self, task: str) -> AsyncIterator[Event]:
-        """Run the agent on ``task``, yielding events, until it gives a final answer or
-        hits a stop condition.
-
-        An async generator (D-5): front-ends consume it with
-        ``async for event in core.run_loop(task)``. The CLI prints each event; the API
-        passes the generator to FastAPI's ``StreamingResponse`` for SSE; tests collect
-        ``[e async for e in core.run_loop(task)]``.
-
-        Behaviour (docs/ARCHITECTURE.md, section 2):
-            TODO(Arjun): build the starting history: a system prompt + the task as a
-                user message.
-            TODO(Arjun): each step: yield ``StepStarted``, then
-                ``await self.client.generate(history, self.registry.specs())``. Append
-                the reply's message to the history. If it has text, yield ``ModelText``.
-            TODO(Arjun): if the reply has no tool calls, it is the final answer: yield
-                ``Done`` (finished) and return.
-            TODO(Arjun): for each tool call, yield ``ToolCallRequested``, then ask
-                ``self.policy.decide(call)``:
-                - ``DENY``: don't run it; the result is an error containing
-                  ``decision.reason`` (D-6).
-                - ``ASK``: yield ``PermissionRequired``, then
-                  ``await self.approver.approve(call)``. Refused: an error result saying
-                  the user refused. Approved: run it as for ``ALLOW``.
-                - ``ALLOW``: ``await self.registry.execute(call)``.
-                Yield ``ToolFinished`` with the result. Append every result to the
-                history (``Message.from_tool_result``) before the next model call.
-            TODO(Arjun): count error results in a row (``ToolResult.is_error``, denials
-                and refusals included). After ``self.max_errors_in_a_row`` of them, yield
-                ``Done`` (too many errors) and return. A successful result resets the
-                count.
-            TODO(Arjun): after ``self.max_steps`` model calls, yield ``Done`` (max steps)
-                and return, even if the model is still calling tools.
-            TODO(Arjun): if ``client.generate`` raises ``ModelError`` (retries are
-                already used up by ``RateLimitedClient``), yield ``Error`` and return.
-                Other exceptions are bugs: let them propagate.
+    async def run_loop(self, task: str) -> AsyncGenerator[Event, None]:
+        """Run the agent on ``task`` and yield its events.
 
         Contract:
-            - Never prints, never calls ``input()``. All output is the events it yields.
-            - Tool failures become ``ToolResult`` errors returned to the model, never
-              exceptions out of the loop (``registry.execute`` never raises, D-8).
-            - Exactly one ``Done`` or ``Error`` per run, and it is the last event (D-23).
-            - Every ``ToolCallRequested`` is followed by exactly one ``ToolFinished``.
-            - The consumer may stop iterating early (the user pressed Ctrl-C, the HTTP
-              client disconnected). Python then raises ``GeneratorExit`` inside the
-              generator at its current ``yield``: use ``try``/``finally`` for any
-              cleanup.
-
-        Note: until the body contains a ``yield``, Python and mypy treat this method as
-        a coroutine, not an async generator. Writing the body fixes that.
-
-        Open questions (M2 decisions; log them in DECISIONS.md):
-            - Run several tool calls from one reply in parallel (``asyncio.gather``) or
-              one by one? Results must stay in the same order as the calls either way
-              (D-11 matches them by id and name).
-            - What does the system prompt say, and where does it live?
+            - Never prints or reads input; all output is the events.
+            - Exactly one ``Done`` or ``Error``, always the last event (D-23).
+            - Every ``ToolCallRequested`` gets exactly one ``ToolFinished``.
+            - All results of one reply are in the history before the next model call.
+            - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
         """
-        raise NotImplementedError("TODO(Arjun): Milestone 2: the agent loop")
+        run_id = uuid.uuid4().hex
+        history = [
+            Message(role="system", content=self.system_prompt),
+            Message(role="user", content=task),
+        ]
+        specs = self.registry.specs()
+        total = Usage()
+        errors_in_a_row = 0
+
+        for step in range(1, self.max_steps + 1):
+            yield StepStarted(run_id=run_id, step=step)
+            try:
+                response = await self.client.generate(history, specs)
+            except ModelError as exc:
+                yield Error(
+                    run_id=run_id,
+                    message=str(exc),
+                    error_type=type(exc).__name__,
+                    steps=step,
+                    usage=total,
+                )
+                return
+            total = total + response.usage
+            history.append(response.message)
+            if response.text:
+                yield ModelText(run_id=run_id, step=step, text=response.text, usage=response.usage)
+
+            if not response.tool_calls:
+                yield Done(
+                    run_id=run_id,
+                    reason=RunStopReason.FINISHED,
+                    steps=step,
+                    usage=total,
+                    final_text=response.text,
+                )
+                return
+
+            for call in response.tool_calls:
+                async for event in self._settle(call, run_id, step):
+                    yield event
+                    if isinstance(event, ToolFinished):
+                        history.append(Message.from_tool_result(event.result))
+                        errors_in_a_row = errors_in_a_row + 1 if event.result.is_error else 0
+
+            if errors_in_a_row >= self.max_errors_in_a_row:
+                yield Done(
+                    run_id=run_id,
+                    reason=RunStopReason.TOO_MANY_ERRORS,
+                    steps=step,
+                    usage=total,
+                )
+                return
+
+        yield Done(run_id=run_id, reason=RunStopReason.MAX_STEPS, steps=self.max_steps, usage=total)
+
+    async def _settle(self, call: ToolCall, run_id: str, step: int) -> AsyncIterator[Event]:
+        """Yield the events for one tool call, ending with its ``ToolFinished``."""
+        yield ToolCallRequested(
+            run_id=run_id, step=step, call_id=call.id, name=call.name, arguments=call.arguments
+        )
+        result: ToolResult
+        outcome: ToolOutcome
+        if self.registry.get(call.name) is None:
+            # No point asking the user about a tool that doesn't exist: the registry's
+            # error lists the real ones.
+            result, outcome = await self._run(call)
+        else:
+            decision = self.policy.decide(call)
+            if decision.verdict is Verdict.DENY:
+                result = _refusal(call, f"permission denied: {decision.reason}")
+                outcome = "denied"
+            elif decision.verdict is Verdict.ASK:
+                yield PermissionRequired(
+                    run_id=run_id,
+                    step=step,
+                    call_id=call.id,
+                    name=call.name,
+                    reason=decision.reason,
+                )
+                if await self.approver.approve(call):
+                    result, outcome = await self._run(call)
+                else:
+                    result = _refusal(call, "the user refused this call")
+                    outcome = "refused"
+            else:
+                result, outcome = await self._run(call)
+        yield ToolFinished(run_id=run_id, step=step, result=result, outcome=outcome)
+
+    async def _run(self, call: ToolCall) -> tuple[ToolResult, ToolOutcome]:
+        result = await self.registry.execute(call)
+        return result, "failed" if result.is_error else "ran"
+
+
+def _refusal(call: ToolCall, message: str) -> ToolResult:
+    return ToolResult(call_id=call.id, name=call.name, output=message, is_error=True)

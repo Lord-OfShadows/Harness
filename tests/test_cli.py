@@ -34,6 +34,7 @@ from harness.cli import (
     main,
     render_event,
     run_chat,
+    run_task,
 )
 from harness.config import Settings
 from harness.errors import ServerError
@@ -41,7 +42,7 @@ from harness.models.fake import FakeModelClient
 from harness.models.gemini import GeminiClient
 from harness.models.ollama import OllamaClient
 from harness.models.ratelimit import RateLimitedClient
-from harness.tools.permissions import Verdict
+from harness.tools.permissions import AutoApprover, Verdict
 from harness.types import Message, ModelResponse, StopReason, ToolCall, ToolResult, Usage
 
 # --- argument parsing ----------------------------------------------------------------
@@ -304,3 +305,49 @@ async def test_build_registry_registers_read_file_and_list_dir(tmp_path: Path) -
     assert [spec.name for spec in registry.specs()] == ["read_file", "list_dir"]
     result = await registry.execute(ToolCall(id="c", name="read_file", arguments={"path": "a.txt"}))
     assert (result.output, result.is_error) == ("hello", False)
+
+
+# --- run_task ---------------------------------------------------------------------------
+
+
+class ClosingFake(FakeModelClient):
+    closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_run_task_prints_events_closes_client_and_reports_success(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    look = ToolCall(id="c1", name="read_file", arguments={"path": "a.txt"})
+    client = ClosingFake(
+        [
+            ModelResponse(
+                message=Message(role="assistant", content=None, tool_calls=(look,)),
+                stop_reason=StopReason.TOOL_CALLS,
+            ),
+            _reply("It says hello."),
+        ]
+    )
+    out = io.StringIO()
+    task = "what is in a.txt?"
+    ok = await run_task(task, client, tmp_path, approver=AutoApprover(False), out=out)
+    assert ok is True
+    assert client.closed
+    assert out.getvalue().splitlines() == [
+        "-- step 1 --",
+        '-> read_file(path="a.txt")',
+        "<- ok (5 chars)",
+        "-- step 2 --",
+        "It says hello.",
+        "done after 2 step(s); tokens used: in ?, out ?",
+    ]
+
+
+async def test_run_task_returns_false_when_run_ends_with_error(tmp_path: Path) -> None:
+    client = ClosingFake([ServerError("down")])
+    out = io.StringIO()
+    ok = await run_task("task", client, tmp_path, approver=AutoApprover(False), out=out)
+    assert ok is False
+    assert client.closed
+    assert "error (ServerError): down" in out.getvalue()

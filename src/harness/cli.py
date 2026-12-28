@@ -27,7 +27,7 @@ from harness.errors import ConfigError, HarnessError, ModelError
 from harness.models.base import ModelClient
 from harness.tools.builtin.list_dir import ListDirTool
 from harness.tools.builtin.read_file import ReadFileTool
-from harness.tools.permissions import PermissionPolicy, Verdict
+from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
 from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
 
@@ -236,9 +236,35 @@ def build_policy() -> PermissionPolicy:
     return PermissionPolicy({name: Verdict.ALLOW for name in READ_ONLY_TOOLS}, default=Verdict.ASK)
 
 
-async def run_task(task: str, client: ModelClient, root: Path) -> None:
-    """Run the agent on ``task`` in ``root`` and print its events as they arrive."""
-    raise NotImplementedError("TODO(Claude Code): after AgentCore.run_loop exists")
+async def run_task(
+    task: str,
+    client: ModelClient,
+    root: Path,
+    *,
+    approver: Approver | None = None,
+    out: TextIO | None = None,
+) -> bool:
+    """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
+
+    Returns ``False`` if the run ended with ``Error``.
+    """
+    from harness.agent.loop import AgentCore
+
+    core = AgentCore(
+        client=client,
+        registry=build_registry(root),
+        policy=build_policy(),
+        approver=approver if approver is not None else StdinApprover(),
+    )
+    stream = out if out is not None else sys.stdout
+    ok = True
+    try:
+        async for event in core.run_loop(task):
+            render_event(event, stream)
+            ok = not isinstance(event, Error)
+    finally:
+        await client.aclose()
+    return ok
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -299,7 +325,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ConfigError(f"--repo {args.repo} is not a directory")
             settings = load_settings(provider=args.provider)
             client = build_client(settings)
-            asyncio.run(run_task(args.task, client, args.repo))
+            if not asyncio.run(run_task(args.task, client, args.repo)):
+                return EXIT_ERROR
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
