@@ -4,17 +4,30 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO, assert_never
 
-from harness.agent.events import Event
+from harness.agent.events import (
+    Done,
+    Error,
+    Event,
+    ModelText,
+    PermissionRequired,
+    RunStopReason,
+    StepStarted,
+    ToolCallRequested,
+    ToolFinished,
+)
 from harness.config import Settings, load_settings
 from harness.errors import ConfigError, HarnessError, ModelError
 from harness.models.base import ModelClient
-from harness.tools.permissions import PermissionPolicy
+from harness.tools.builtin.list_dir import ListDirTool
+from harness.tools.builtin.read_file import ReadFileTool
+from harness.tools.permissions import PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
 from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
 
@@ -118,29 +131,109 @@ async def _chat_and_close(client: ModelClient) -> None:
         await client.aclose()
 
 
+MAX_ARG_CHARS = 60
+MAX_CALL_CHARS = 200
+MAX_PREVIEW_CHARS = 120
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = text.replace("\n", "\\n")
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _format_call(name: str, arguments: Mapping[str, Any]) -> str:
+    """``read_file(path="src/x.py")``, with long values and long calls shortened."""
+    args = ", ".join(
+        f"{key}={_shorten(json.dumps(value, ensure_ascii=False, default=str), MAX_ARG_CHARS)}"
+        for key, value in arguments.items()
+    )
+    return _shorten(f"{name}({args})", MAX_CALL_CHARS)
+
+
+def _format_tool_finished(event: ToolFinished) -> str:
+    output = event.result.output
+    match event.outcome:
+        case "ran":
+            return f"<- ok ({len(output):,} chars)"
+        case "failed":
+            return f"<- error: {_shorten(output, MAX_PREVIEW_CHARS)}"
+        case "denied":
+            return f"<- denied: {_shorten(output, MAX_PREVIEW_CHARS)}"
+        case "refused":
+            return "<- refused by you"
+        case _:
+            assert_never(event.outcome)
+
+
+_STOP_LABELS = {
+    RunStopReason.FINISHED: "done",
+    RunStopReason.MAX_STEPS: "stopped: step limit reached",
+    RunStopReason.TOO_MANY_ERRORS: "stopped: too many tool errors in a row",
+}
+
+
 def render_event(event: Event, out: TextIO = sys.stdout) -> None:
     """Print one agent event to ``out`` in a short, human-readable form."""
-    raise NotImplementedError("TODO(Claude Code): after the event fields are decided")
+    match event:
+        case StepStarted():
+            line = f"-- step {event.step} --"
+        case ModelText():
+            line = event.text
+        case ToolCallRequested():
+            line = f"-> {_format_call(event.name, event.arguments)}"
+        case PermissionRequired():
+            line = f"?  {event.name} needs approval: {event.reason}"
+        case ToolFinished():
+            line = _format_tool_finished(event)
+        case Done():
+            line = (
+                f"{_STOP_LABELS[event.reason]} after {event.steps} step(s); "
+                f"tokens used: {_format_usage(event.usage)}"
+            )
+        case Error():
+            line = (
+                f"error ({event.error_type}): {event.message}\n"
+                f"tokens used: {_format_usage(event.usage)}"
+            )
+        case _:
+            assert_never(event)
+    print(line, file=out)
 
 
 class StdinApprover:
-    """``Approver`` for the CLI: asks the user on the terminal whether a call may run."""
+    """``Approver`` for the CLI: asks on the terminal whether a call may run.
+
+    Only ``y`` or ``yes`` allows; anything else, an empty line or EOF refuses.
+    """
+
+    def __init__(self, *, read: ReadFn = input) -> None:
+        self._read = read
 
     async def approve(self, call: ToolCall) -> bool:
-        """Show the tool name and arguments and ask ``Allow? [y/N]``."""
-        raise NotImplementedError("TODO(Claude Code): prompt on stdin")
+        prompt = f"Allow {_format_call(call.name, call.arguments)}? [y/N] "
+        try:
+            answer = await asyncio.to_thread(self._read, prompt)
+        except EOFError:
+            return False
+        return answer.strip().lower() in {"y", "yes"}
+
+
+READ_ONLY_TOOLS = ("read_file", "list_dir")
 
 
 def build_registry(root: Path) -> ToolRegistry:
     """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to ``root``."""
-    raise NotImplementedError("TODO(Claude Code): after ToolRegistry exists")
+    registry = ToolRegistry()
+    registry.register(ReadFileTool(root))
+    registry.register(ListDirTool(root))
+    return registry
 
 
 def build_policy() -> PermissionPolicy:
     """The CLI's default policy: reading tools are ``Verdict.ALLOW``, everything else
     ``Verdict.ASK``.
     """
-    raise NotImplementedError("TODO(Claude Code): after PermissionPolicy exists")
+    return PermissionPolicy({name: Verdict.ALLOW for name in READ_ONLY_TOOLS}, default=Verdict.ASK)
 
 
 async def run_task(task: str, client: ModelClient, root: Path) -> None:

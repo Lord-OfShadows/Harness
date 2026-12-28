@@ -263,9 +263,7 @@ Answer each in its own entry above when you decide. The docstrings in the code l
 - The system prompt: what it says and where it lives.
 
 ### M3: tools and permissions
-- Default decision for tools without a rule: `ASK` or `DENY`?
-- Do rules look at arguments (e.g. deny reading `.env`)?
-- Where is long tool output truncated: in the registry, or in context management (M7)?
+- Do rules look at arguments (e.g. allow `edit_file` only under `src/`)? For now `read_file` itself refuses secrets (D-22).
 
 ---
 
@@ -275,3 +273,7 @@ Short entries, per the Working rules in CLAUDE.md: date — decision — one-lin
 
 - **D-23:** 2026-12-20 — Events are `StepStarted`, `ModelText`, `ToolCallRequested`, `PermissionRequired`, `ToolFinished`, `Done`, `Error`; every run ends with exactly one `Done` or `Error`, as the last event; the rule's "ToolResult" event is named `ToolFinished` — matches Arjun's Working rules and ARCHITECTURE.md section 2, and `ToolResult` is already the core type the event carries.
 - **D-24:** 2026-12-20 — `AgentCore` holds client, registry, policy, approver, `max_steps` (20) and `max_errors_in_a_row` (3, counting denials and refusals, reset by a success); `run_loop(task)` is its async-generator method; `ModelError` from the model yields `Error`, other exceptions propagate — the CLI and API build the core once and run tasks on it, limits are checked at construction, and hiding bugs as `Error` events would make them hard to find.
+- **D-31:** 2026-12-28 — `Tool.spec()` sends the Pydantic schema minus `title` keys and the args model's top-level `description`, keeping `additionalProperties: false`; nested `$defs`/`$ref` are left as they are — titles and the docstring repeat what the model already has and cost tokens on every request, and no tool has nested arguments yet.
+- **D-32:** 2026-12-28 — `ToolRegistry.execute` checks in order: unknown tool (lists the available ones), unparseable JSON arguments (`RAW_ARGUMENTS_KEY`, says so with the raw text), Pydantic validation (`field: message` pairs, no URLs or input echo), then `ToolError` (its message) and any other `Exception` (`internal error in <tool>`, traceback logged); output is not truncated — each message tells the model exactly what to fix, and truncation belongs to M7 (D-30).
+- **D-33:** 2026-12-28 — `PermissionPolicy` maps tool name to `Verdict` (copied at construction), default `ASK`; reasons read `rule for read_file: allow` / `no rule for run_tests; default is ask`; the CLI allows `read_file` and `list_dir` and asks for everything else — `ASK` fails safe for MCP tools that arrive with no rule, and per-rule reason text can come later if a rule needs explaining.
+- **D-34:** 2026-12-28 — The CLI prints one line per event (tool output as a size or a 120-char preview, arguments shortened to 60 chars each and 200 per call); `StdinApprover` allows only `y`/`yes`, and anything else, an empty line or EOF refuses — the terminal stays readable on large files, and refusing is the safe default.

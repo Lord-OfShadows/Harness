@@ -64,7 +64,8 @@ class PermissionPolicy:
         ``DENY``? Tools from MCP servers (M4) will arrive under names you did not write
         rules for.
         """
-        raise NotImplementedError("TODO(Arjun): store rules and default")
+        self._rules = dict(rules)
+        self.default = default
 
     def decide(self, call: ToolCall) -> Decision:
         """Return the decision for this call.
@@ -81,7 +82,12 @@ class PermissionPolicy:
               ``read_file`` allowed inside the repo, but ``.env`` denied.)
             - Should a rule that cannot be evaluated fall back to ``DENY``?
         """
-        raise NotImplementedError("TODO(Arjun): look up the decision")
+        verdict = self._rules.get(call.name)
+        if verdict is None:
+            return Decision(
+                verdict=self.default, reason=f"no rule for {call.name}; default is {self.default}"
+            )
+        return Decision(verdict=verdict, reason=f"rule for {call.name}: {verdict}")
 
 
 class Approver(Protocol):

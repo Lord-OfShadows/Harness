@@ -7,17 +7,42 @@ from __future__ import annotations
 import io
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from harness.cli import EXIT_CONFIG, ReadFn, _build_parser, build_client, main, run_chat
+from harness.agent.events import (
+    Done,
+    Error,
+    Event,
+    ModelText,
+    PermissionRequired,
+    RunStopReason,
+    StepStarted,
+    ToolCallRequested,
+    ToolFinished,
+    ToolOutcome,
+)
+from harness.cli import (
+    EXIT_CONFIG,
+    ReadFn,
+    StdinApprover,
+    _build_parser,
+    build_client,
+    build_policy,
+    build_registry,
+    main,
+    render_event,
+    run_chat,
+)
 from harness.config import Settings
 from harness.errors import ServerError
 from harness.models.fake import FakeModelClient
 from harness.models.gemini import GeminiClient
 from harness.models.ollama import OllamaClient
 from harness.models.ratelimit import RateLimitedClient
-from harness.types import Message, ModelResponse, StopReason, Usage
+from harness.tools.permissions import Verdict
+from harness.types import Message, ModelResponse, StopReason, ToolCall, ToolResult, Usage
 
 # --- argument parsing ----------------------------------------------------------------
 
@@ -142,36 +167,140 @@ async def test_chat_marks_blocked_and_cut_off_replies() -> None:
     assert "partial\n[reply cut off" in output
 
 
-# --- event rendering and approval (waiting on the event fields, D-5) ---------------
+# --- event rendering -----------------------------------------------------------------
+
+RUN = "run-1"
 
 
-def test_render_event_prints_each_event_type() -> None:
-    pytest.skip("TODO")
+def _render(event: Event) -> str:
+    out = io.StringIO()
+    render_event(event, out)
+    return out.getvalue()
+
+
+def _finished(outcome: ToolOutcome, output: str, is_error: bool = False) -> ToolFinished:
+    result = ToolResult(call_id="c1", name="read_file", output=output, is_error=is_error)
+    return ToolFinished(run_id=RUN, step=1, result=result, outcome=outcome)
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (StepStarted(run_id=RUN, step=2), "-- step 2 --\n"),
+        (ModelText(run_id=RUN, step=1, text="Let me look."), "Let me look.\n"),
+        (
+            ToolCallRequested(
+                run_id=RUN, step=1, call_id="c1", name="read_file", arguments={"path": "a.py"}
+            ),
+            '-> read_file(path="a.py")\n',
+        ),
+        (
+            PermissionRequired(run_id=RUN, step=1, call_id="c1", name="edit_file", reason="writes"),
+            "?  edit_file needs approval: writes\n",
+        ),
+        (_finished("ran", "x" * 1234), "<- ok (1,234 chars)\n"),
+        (_finished("failed", "no such file", True), "<- error: no such file\n"),
+        (_finished("denied", "outside the repo", True), "<- denied: outside the repo\n"),
+        (_finished("refused", "user refused", True), "<- refused by you\n"),
+        (
+            Done(
+                run_id=RUN,
+                reason=RunStopReason.FINISHED,
+                steps=3,
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            "done after 3 step(s); tokens used: in 10, out 5\n",
+        ),
+        (
+            Error(
+                run_id=RUN,
+                message="daily quota used up",
+                error_type="QuotaExhaustedError",
+                steps=1,
+                usage=Usage(),
+            ),
+            "error (QuotaExhaustedError): daily quota used up\ntokens used: in ?, out ?\n",
+        ),
+    ],
+)
+def test_render_event_prints_each_event_type(event: Event, expected: str) -> None:
+    assert _render(event) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "label"),
+    [
+        (RunStopReason.MAX_STEPS, "stopped: step limit reached"),
+        (RunStopReason.TOO_MANY_ERRORS, "stopped: too many tool errors in a row"),
+    ],
+)
+def test_render_event_names_why_the_run_stopped(reason: RunStopReason, label: str) -> None:
+    assert _render(Done(run_id=RUN, reason=reason, steps=20, usage=Usage())).startswith(label)
 
 
 def test_render_event_truncates_long_tool_output() -> None:
-    pytest.skip("TODO")
+    line = _render(_finished("failed", "boom " * 100, True))
+    assert line.endswith("...\n")
+    assert len(line) < 150
+
+
+def test_render_event_shortens_long_arguments_and_keeps_one_line() -> None:
+    event = ToolCallRequested(
+        run_id=RUN, step=1, call_id="c1", name="edit_file", arguments={"text": "a\nb" * 500}
+    )
+    line = _render(event)
+    assert line.count("\n") == 1
+    assert len(line) <= len("-> ") + 200 + 1
 
 
 def test_render_event_unknown_event_fails_loudly() -> None:
-    pytest.skip("TODO")
+    with pytest.raises(AssertionError):
+        render_event(cast(Event, object()), io.StringIO())
 
 
-async def test_stdin_approver_yes_approves() -> None:
-    pytest.skip("TODO")
+# --- stdin approver -------------------------------------------------------------------
+
+CALL = ToolCall(id="c1", name="edit_file", arguments={"path": "a.py"})
 
 
-async def test_stdin_approver_empty_line_refuses() -> None:
-    pytest.skip("TODO")
+@pytest.mark.parametrize("answer", ["y", "yes", " YES ", "Y"])
+async def test_stdin_approver_yes_approves(answer: str) -> None:
+    assert await StdinApprover(read=lambda _p: answer).approve(CALL) is True
+
+
+@pytest.mark.parametrize("answer", ["", "n", "no", "yep", "sure"])
+async def test_stdin_approver_anything_else_refuses(answer: str) -> None:
+    assert await StdinApprover(read=lambda _p: answer).approve(CALL) is False
 
 
 async def test_stdin_approver_eof_refuses() -> None:
-    pytest.skip("TODO")
+    assert await StdinApprover(read=_reader()).approve(CALL) is False
+
+
+async def test_stdin_approver_prompt_shows_the_call() -> None:
+    prompts: list[str] = []
+
+    def read(prompt: str) -> str:
+        prompts.append(prompt)
+        return "n"
+
+    await StdinApprover(read=read).approve(CALL)
+    assert prompts == ['Allow edit_file(path="a.py")? [y/N] ']
+
+
+# --- build_registry and build_policy ---------------------------------------------------
 
 
 def test_build_policy_allows_read_tools_and_asks_for_others() -> None:
-    pytest.skip("TODO")
+    policy = build_policy()
+    for name in ("read_file", "list_dir"):
+        assert policy.decide(ToolCall(id="c", name=name)).verdict is Verdict.ALLOW
+    assert policy.decide(ToolCall(id="c", name="edit_file")).verdict is Verdict.ASK
 
 
-def test_build_registry_registers_read_file_and_list_dir() -> None:
-    pytest.skip("TODO")
+async def test_build_registry_registers_read_file_and_list_dir(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    registry = build_registry(tmp_path)
+    assert [spec.name for spec in registry.specs()] == ["read_file", "list_dir"]
+    result = await registry.execute(ToolCall(id="c", name="read_file", arguments={"path": "a.txt"}))
+    assert (result.output, result.is_error) == ("hello", False)

@@ -10,9 +10,10 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from harness.types import ToolCall, ToolResult, ToolSpec
+from harness.errors import ToolError
+from harness.types import RAW_ARGUMENTS_KEY, ToolCall, ToolResult, ToolSpec
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +55,9 @@ class Tool[A: BaseModel](ABC):
               ``"additionalProperties": false``. Gemini rejects some JSON Schema features.
               Decide whether to strip or inline them here, or in the Gemini adapter.
         """
-        raise NotImplementedError("TODO(Arjun): build ToolSpec from args_model")
+        schema = _strip_titles(self.args_model.model_json_schema())
+        schema.pop("description", None)  # the args model's docstring; the tool has its own
+        return ToolSpec(name=self.name, description=self.description, parameters=schema)
 
     @abstractmethod
     async def run(self, args: A) -> str:
@@ -78,7 +81,7 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         """Start with no tools."""
-        raise NotImplementedError("TODO(Arjun): create the name -> Tool mapping")
+        self._tools: dict[str, Tool[Any]] = {}
 
     def register(self, tool: Tool[Any]) -> None:
         """Add a tool.
@@ -87,15 +90,17 @@ class ToolRegistry:
             ValueError: if a tool with the same name is already registered. (Silently
                 replacing would hide bugs, e.g. an MCP server shadowing ``read_file``.)
         """
-        raise NotImplementedError("TODO(Arjun): register a tool")
+        if tool.name in self._tools:
+            raise ValueError(f"a tool named {tool.name!r} is already registered")
+        self._tools[tool.name] = tool
 
     def get(self, name: str) -> Tool[Any] | None:
         """Return the tool called ``name``, or ``None`` if there is none."""
-        raise NotImplementedError("TODO(Arjun): look up a tool")
+        return self._tools.get(name)
 
     def specs(self) -> list[ToolSpec]:
         """Specs of all registered tools, in registration order, for ``generate``."""
-        raise NotImplementedError("TODO(Arjun): collect specs")
+        return [tool.spec() for tool in self._tools.values()]
 
     async def execute(self, call: ToolCall) -> ToolResult:
         """Run one tool call and always return a ``ToolResult``. Never raises (D-8).
@@ -120,7 +125,25 @@ class ToolRegistry:
         Permission checks are not done here: the loop asks ``PermissionPolicy`` before
         calling ``execute``.
         """
-        raise NotImplementedError("TODO(Arjun): validate args, run, wrap result")
+        tool = self._tools.get(call.name)
+        if tool is None:
+            available = ", ".join(self._tools) or "none"
+            return _error(call, f"unknown tool {call.name!r}; available tools: {available}")
+        if RAW_ARGUMENTS_KEY in call.arguments:
+            raw = call.arguments[RAW_ARGUMENTS_KEY]
+            return _error(call, f"arguments for {call.name} were not valid JSON: {raw}")
+        try:
+            args = _validate_args(tool, dict(call.arguments))
+        except ValidationError as exc:
+            return _error(call, f"invalid arguments for {call.name}: {_describe(exc)}")
+        try:
+            output = await tool.run(args)
+        except ToolError as exc:
+            return _error(call, str(exc))
+        except Exception:
+            log.exception("tool %s raised an unexpected exception", call.name)
+            return _error(call, f"internal error in {call.name}")
+        return ToolResult(call_id=call.id, name=call.name, output=output)
 
 
 def _validate_args(tool: Tool[Any], raw: dict[str, Any]) -> BaseModel:
@@ -129,4 +152,38 @@ def _validate_args(tool: Tool[Any], raw: dict[str, Any]) -> BaseModel:
     Raises:
         pydantic.ValidationError: if the arguments do not match.
     """
-    raise NotImplementedError("TODO(Arjun): validate raw arguments")
+    args: BaseModel = tool.args_model.model_validate(raw)
+    return args
+
+
+def _error(call: ToolCall, message: str) -> ToolResult:
+    return ToolResult(call_id=call.id, name=call.name, output=message, is_error=True)
+
+
+def _describe(exc: ValidationError) -> str:
+    """``path: Field required; extra: Extra inputs are not permitted`` (no URLs, no input
+    echo), short enough for the model to act on."""
+    parts = []
+    for err in exc.errors(include_url=False, include_input=False):
+        where = ".".join(str(p) for p in err["loc"]) or "arguments"
+        parts.append(f"{where}: {err['msg']}")
+    return "; ".join(parts)
+
+
+def _strip_titles(schema: Any) -> Any:
+    """Drop Pydantic's ``title`` keys: the model gains nothing from them and they cost
+    tokens on every request. Keys inside ``properties`` are field names, so a field that
+    is itself called ``title`` is kept."""
+    if isinstance(schema, list):
+        return [_strip_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "title" and isinstance(value, str):
+            continue
+        if key in ("properties", "$defs") and isinstance(value, dict):
+            out[key] = {name: _strip_titles(sub) for name, sub in value.items()}
+        else:
+            out[key] = _strip_titles(value)
+    return out
