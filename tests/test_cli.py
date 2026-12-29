@@ -5,6 +5,7 @@ and the stdin approver.
 from __future__ import annotations
 
 import io
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -42,6 +43,7 @@ from harness.models.fake import FakeModelClient
 from harness.models.gemini import GeminiClient
 from harness.models.ollama import OllamaClient
 from harness.models.ratelimit import RateLimitedClient
+from harness.tools.builtin.run_tests import RunTestsTool, TestCommand
 from harness.tools.permissions import AutoApprover, Verdict
 from harness.types import Message, ModelResponse, StopReason, ToolCall, ToolResult, Usage
 
@@ -294,17 +296,35 @@ async def test_stdin_approver_prompt_shows_the_call() -> None:
 
 def test_build_policy_allows_read_tools_and_asks_for_others() -> None:
     policy = build_policy()
-    for name in ("read_file", "list_dir"):
+    for name in ("read_file", "list_dir", "grep"):
         assert policy.decide(ToolCall(id="c", name=name)).verdict is Verdict.ALLOW
-    assert policy.decide(ToolCall(id="c", name="edit_file")).verdict is Verdict.ASK
+    for name in ("edit_file", "run_tests"):
+        assert policy.decide(ToolCall(id="c", name=name)).verdict is Verdict.ASK
 
 
-async def test_build_registry_registers_read_file_and_list_dir(tmp_path: Path) -> None:
+async def test_build_registry_registers_the_builtin_tools(tmp_path: Path) -> None:
     (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
     registry = build_registry(tmp_path)
-    assert [spec.name for spec in registry.specs()] == ["read_file", "list_dir"]
+    assert [spec.name for spec in registry.specs()] == [
+        "read_file",
+        "list_dir",
+        "grep",
+        "edit_file",
+        "run_tests",
+    ]
     result = await registry.execute(ToolCall(id="c", name="read_file", arguments={"path": "a.txt"}))
     assert (result.output, result.is_error) == ("hello", False)
+
+
+def test_build_registry_uses_given_test_command(tmp_path: Path) -> None:
+    tool = build_registry(tmp_path, TestCommand(("make", "test"))).get("run_tests")
+    assert isinstance(tool, RunTestsTool)
+    assert tool.command == TestCommand(("make", "test"))
+
+
+def test_run_command_parses_test_command() -> None:
+    args = _build_parser().parse_args(["run", "t", "--test-command", "go test -race"])
+    assert args.test_command == "go test -race"
 
 
 # --- run_task ---------------------------------------------------------------------------
@@ -351,3 +371,47 @@ async def test_run_task_returns_false_when_run_ends_with_error(tmp_path: Path) -
     assert ok is False
     assert client.closed
     assert "error (ServerError): down" in out.getvalue()
+
+
+async def test_run_task_fixes_a_bug_end_to_end(tmp_path: Path) -> None:
+    """Scripted model: read the file, fix it, run the real tests, finish."""
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    check = "import calc, sys; ok = calc.add(2, 3) == 5; print('ok' if ok else 'FAIL'); "
+    check += "sys.exit(0 if ok else 1)"
+
+    def step(*calls: ToolCall) -> ModelResponse:
+        return ModelResponse(
+            message=Message(role="assistant", content=None, tool_calls=calls),
+            stop_reason=StopReason.TOOL_CALLS,
+        )
+
+    client = ClosingFake(
+        [
+            step(ToolCall(id="1", name="read_file", arguments={"path": "calc.py"})),
+            step(
+                ToolCall(
+                    id="2",
+                    name="edit_file",
+                    arguments={"path": "calc.py", "old_text": "a - b", "new_text": "a + b"},
+                )
+            ),
+            step(ToolCall(id="3", name="run_tests")),
+            _reply("Fixed: add() subtracted instead of adding."),
+        ]
+    )
+    out = io.StringIO()
+    ok = await run_task(
+        "fix add",
+        client,
+        tmp_path,
+        test_command=TestCommand((sys.executable, "-c", check)),
+        approver=AutoApprover(True),
+        out=out,
+    )
+    assert ok
+    fixed = (tmp_path / "calc.py").read_text(encoding="utf-8")
+    assert fixed == "def add(a, b):\n    return a + b\n"
+    test_result = client.calls[3][0][-1]
+    assert test_result.content is not None
+    assert "exit code 0 (passed)" in test_result.content
+    assert "?  edit_file needs approval" in out.getvalue()

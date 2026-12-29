@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -25,8 +26,11 @@ from harness.agent.events import (
 from harness.config import Settings, load_settings
 from harness.errors import ConfigError, HarnessError, ModelError
 from harness.models.base import ModelClient
+from harness.tools.builtin.edit_file import EditFileTool
+from harness.tools.builtin.grep import GrepTool
 from harness.tools.builtin.list_dir import ListDirTool
 from harness.tools.builtin.read_file import ReadFileTool
+from harness.tools.builtin.run_tests import RunTestsTool, TestCommand
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
 from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
@@ -218,14 +222,17 @@ class StdinApprover:
         return answer.strip().lower() in {"y", "yes"}
 
 
-READ_ONLY_TOOLS = ("read_file", "list_dir")
+READ_ONLY_TOOLS = ("read_file", "list_dir", "grep")
 
 
-def build_registry(root: Path) -> ToolRegistry:
-    """Create a registry with the built-in tools (``read_file``, ``list_dir``) bound to ``root``."""
+def build_registry(root: Path, test_command: TestCommand | None = None) -> ToolRegistry:
+    """The built-in tools, bound to ``root``. ``test_command`` overrides the detected one."""
     registry = ToolRegistry()
     registry.register(ReadFileTool(root))
     registry.register(ListDirTool(root))
+    registry.register(GrepTool(root))
+    registry.register(EditFileTool(root))
+    registry.register(RunTestsTool(root, test_command))
     return registry
 
 
@@ -241,6 +248,7 @@ async def run_task(
     client: ModelClient,
     root: Path,
     *,
+    test_command: TestCommand | None = None,
     approver: Approver | None = None,
     out: TextIO | None = None,
 ) -> bool:
@@ -252,7 +260,7 @@ async def run_task(
 
     core = AgentCore(
         client=client,
-        registry=build_registry(root),
+        registry=build_registry(root, test_command),
         policy=build_policy(),
         approver=approver if approver is not None else StdinApprover(),
     )
@@ -287,7 +295,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--repo",
         type=Path,
         default=Path("."),
-        help="repository the tools may read (default: current directory)",
+        help="repository the agent works in (default: current directory)",
+    )
+    run.add_argument(
+        "--test-command",
+        help='command run_tests runs, e.g. "go test" (default: detected from the repo)',
     )
     run.add_argument(
         "--provider",
@@ -325,7 +337,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ConfigError(f"--repo {args.repo} is not a directory")
             settings = load_settings(provider=args.provider)
             client = build_client(settings)
-            if not asyncio.run(run_task(args.task, client, args.repo)):
+            test_command = (
+                TestCommand(tuple(shlex.split(args.test_command))) if args.test_command else None
+            )
+            if not asyncio.run(run_task(args.task, client, args.repo, test_command=test_command)):
                 return EXIT_ERROR
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)

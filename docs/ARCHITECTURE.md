@@ -89,7 +89,7 @@ Each component owns one job and depends only on the components below it. The rul
 ### Tools and permissions (`harness/tools/`, M3)
 
 - **Registry:** maps a tool name to its implementation and its `ToolSpec`. The spec's input schema is generated from a Pydantic model, so the JSON Schema sent to the model and the validation of the model's arguments come from one source.
-- **Built-in tools:** `read_file` and `list_dir` first, then `edit_file`, `grep` and `run_tests`, all limited to the target repository. Each tool resolves paths through one helper that refuses anything outside the repo root (D-22).
+- **Built-in tools:** `read_file`, `list_dir` and `grep` (read-only), `edit_file` (search-and-replace, D-39) and `run_tests` (a command the harness picks, never the model, D-41). All are limited to the target repository: each resolves paths through one helper that refuses anything outside the repo root, and none reads or writes secret files (D-22).
 - **Permission policy:** before running a call, the policy returns a decision: a verdict (*allow*, *ask* or *deny*) and a short reason (D-6). "Ask" goes to the approver the front-end injected. A denied call is returned to the model as a tool result that includes the reason, so it can change approach.
 - **Failures never escape the registry:** unknown tools, invalid arguments, `ToolError` and unexpected exceptions all become error results. Bugs are logged with their traceback, and the model gets a short message (D-8).
 - Tools served over MCP go through the same registry and policy as built-in ones. [ASSUMPTION]
