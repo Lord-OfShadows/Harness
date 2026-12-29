@@ -96,7 +96,7 @@ Each component owns one job and depends only on the components below it. The rul
 
 ### MCP client and the code-search server (`harness/mcp/`, M4; `servers/code_search/`, M5)
 
-- **MCP client:** starts each configured server as a subprocess and speaks JSON-RPC over stdio (`initialize`, `tools/list`, `tools/call`). It is written by hand first, then compared with the official SDK. Servers are listed in a config file, and their tools appear in the registry next to the built-in ones.
+- **MCP client:** starts each configured server as a subprocess and speaks JSON-RPC over stdio (`initialize`, `tools/list`, `tools/call`; the raw messages are in [MCP.md](MCP.md)). Three layers: `transport.py` moves JSON lines, `client.py` does the JSON-RPC session, and `tool.py` wraps each server tool as a Harness `Tool` named `<server>__<tool>`, so the registry, the policy (default `ASK`) and the loop treat it like a built-in one. Servers are listed in `~/.harness/mcp.json` (D-46). It is written by hand first, then compared with the official SDK (D-47).
 - **Code-search server:** a separate program with no dependency on the harness. Indexing chunks code by function and class, embeds the chunks with a small local model (e.g. `bge-small`) and stores them in a vector index. Search is hybrid (BM25 + vectors), with reranking, and results cite a file and line range. [ASSUMPTION: the server exposes a small set of tools such as `search_code` and `index_repo`; their exact names are decided in M5.]
 
 ### Context and memory (`harness/context/`, M7; `harness/memory/`, M6)

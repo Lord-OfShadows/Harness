@@ -11,6 +11,22 @@ class ConfigError(HarnessError):
     """Settings are missing or invalid (e.g. no GEMINI_API_KEY for provider=gemini)."""
 
 
+class McpError(HarnessError):
+    """An MCP server answered a request with a JSON-RPC error object.
+
+    ``code`` is the JSON-RPC error code (e.g. -32601 "Method not found").
+    """
+
+    def __init__(self, message: str, *, code: int) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class McpConnectionError(HarnessError):
+    """The MCP server can't be reached: it failed to start, exited, closed its stdout,
+    sent something that isn't JSON-RPC, or didn't answer in time."""
+
+
 class TraceError(HarnessError):
     """A trace file is missing, unreadable or not in the expected format."""
 

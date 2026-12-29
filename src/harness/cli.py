@@ -10,6 +10,7 @@ import shlex
 import sys
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, TextIO, assert_never
 
@@ -26,6 +27,9 @@ from harness.agent.events import (
 )
 from harness.config import Settings, load_settings
 from harness.errors import ConfigError, HarnessError, ModelError, TraceError
+from harness.mcp.config import DEFAULT_MCP_CONFIG, McpServerConfig, load_mcp_config
+from harness.mcp.connect import connect_servers
+from harness.mcp.tool import McpTool
 from harness.models.base import ModelClient
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
@@ -283,22 +287,58 @@ async def run_task(
     test_command: TestCommand | None = None,
     approver: Approver | None = None,
     trace_dir: Path | None = None,
+    mcp_servers: Sequence[McpServerConfig] = (),
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
 
-    Events are also written to a trace in ``trace_dir`` unless it is ``None``.
+    Events are also written to a trace in ``trace_dir`` unless it is ``None``. Tools of
+    ``mcp_servers`` are added to the registry; the servers are stopped afterwards.
     Returns ``False`` if the run ended with ``Error``.
     """
+    stream = out if out is not None else sys.stdout
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(client.aclose)
+        registry = build_registry(root, test_command)
+        for tool in await _connect_mcp(mcp_servers, stack, stream):
+            registry.register(tool)
+        return await _run_and_render(
+            task,
+            client,
+            root,
+            registry,
+            approver if approver is not None else StdinApprover(),
+            trace_dir,
+            stream,
+        )
+
+
+async def _connect_mcp(
+    servers: Sequence[McpServerConfig], stack: AsyncExitStack, stream: TextIO
+) -> list[McpTool]:
+    if not servers:
+        return []
+
+    def warn(name: str, exc: Exception) -> None:
+        print(f"warning: MCP server {name} unavailable, continuing without it: {exc}", file=stream)
+
+    tools = await connect_servers(list(servers), stack, on_error=warn)
+    print(f"MCP: {len(tools)} tool(s) from {len(servers)} server(s)", file=stream)
+    return tools
+
+
+async def _run_and_render(
+    task: str,
+    client: ModelClient,
+    root: Path,
+    registry: ToolRegistry,
+    approver: Approver,
+    trace_dir: Path | None,
+    stream: TextIO,
+) -> bool:
     from harness.agent.loop import AgentCore
 
-    core = AgentCore(
-        client=client,
-        registry=build_registry(root, test_command),
-        policy=build_policy(),
-        approver=approver if approver is not None else StdinApprover(),
-    )
-    stream = out if out is not None else sys.stdout
+    core = AgentCore(client=client, registry=registry, policy=build_policy(), approver=approver)
     trace = None
     if trace_dir is not None:
         header = TraceHeader(task=task, model=client.name, repo=str(root.resolve()))
@@ -311,12 +351,30 @@ async def run_task(
             render_event(event, stream)
             ok = not isinstance(event, Error)
     finally:
-        await client.aclose()
         if trace is not None:
             trace.close()
             if trace.path is not None:
                 print(f"trace: {trace.path}", file=stream)
     return ok
+
+
+async def list_mcp_tools(servers: Sequence[McpServerConfig], out: TextIO | None = None) -> bool:
+    """Connect to each server and print its tools. Returns ``False`` if any failed."""
+    stream = out if out is not None else sys.stdout
+    if not servers:
+        print("no MCP servers configured", file=stream)
+        return True
+    failed: list[str] = []
+
+    def report(name: str, exc: Exception) -> None:
+        failed.append(name)
+        print(f"{name}: unavailable: {exc}", file=stream)
+
+    async with AsyncExitStack() as stack:
+        tools = await connect_servers(list(servers), stack, on_error=report)
+    for tool in tools:
+        print(f"{tool.name}: {_shorten(tool.description, MAX_PREVIEW_CHARS)}", file=stream)
+    return not failed
 
 
 def replay(
@@ -382,6 +440,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"where to save the run's trace (default: {DEFAULT_TRACE_DIR})",
     )
     run.add_argument("--no-trace", action="store_true", help="don't save a trace")
+    run.add_argument(
+        "--mcp-config",
+        type=Path,
+        help=f"MCP servers to connect to (default: {DEFAULT_MCP_CONFIG}, if it exists)",
+    )
+
+    mcp = sub.add_parser("mcp", help="list the tools of the configured MCP servers")
+    mcp.add_argument("--mcp-config", type=Path, help=f"default: {DEFAULT_MCP_CONFIG}")
 
     rep = sub.add_parser("replay", help="print a saved run trace")
     rep.add_argument("trace", nargs="?", type=Path, help="trace file (default: the newest)")
@@ -408,6 +474,13 @@ def _setup_logging(verbosity: int) -> None:
     )
 
 
+def _mcp_servers(path: Path | None) -> list[McpServerConfig]:
+    """Servers from ``path`` (must exist), or from the default file if there is one."""
+    if path is not None:
+        return load_mcp_config(path, required=True)
+    return load_mcp_config(DEFAULT_MCP_CONFIG)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse arguments, run the chosen command, and return a process exit code."""
     args = _build_parser().parse_args(argv)
@@ -427,6 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 TestCommand(tuple(shlex.split(args.test_command))) if args.test_command else None
             )
             trace_dir = None if args.no_trace else args.trace_dir
+            servers = _mcp_servers(args.mcp_config)
             finished = asyncio.run(
                 run_task(
                     args.task,
@@ -434,9 +508,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.repo,
                     test_command=test_command,
                     trace_dir=trace_dir,
+                    mcp_servers=servers,
                 )
             )
             if not finished:
+                return EXIT_ERROR
+        elif args.command == "mcp":
+            if not asyncio.run(list_mcp_tools(_mcp_servers(args.mcp_config))):
                 return EXIT_ERROR
         elif args.command == "replay":
             replay(args.trace, args.trace_dir, full=args.full)

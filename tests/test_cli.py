@@ -5,6 +5,7 @@ and the stdin approver.
 from __future__ import annotations
 
 import io
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -33,6 +34,7 @@ from harness.cli import (
     build_client,
     build_policy,
     build_registry,
+    list_mcp_tools,
     main,
     render_event,
     replay,
@@ -41,6 +43,7 @@ from harness.cli import (
 )
 from harness.config import Settings
 from harness.errors import ServerError
+from harness.mcp.config import McpServerConfig
 from harness.models.fake import FakeModelClient
 from harness.models.gemini import GeminiClient
 from harness.models.ollama import OllamaClient
@@ -510,3 +513,71 @@ def test_run_parses_trace_options() -> None:
     args = _build_parser().parse_args(["run", "t", "--no-trace", "--trace-dir", "x"])
     assert (args.no_trace, args.trace_dir) == (True, Path("x"))
     assert _build_parser().parse_args(["run", "t"]).trace_dir == DEFAULT_TRACE_DIR
+
+
+# --- MCP --------------------------------------------------------------------------------
+
+TEST_SERVER = Path(__file__).parent / "fixtures" / "mcp_test_server.py"
+
+
+def _test_server(name: str = "test") -> McpServerConfig:
+    return McpServerConfig(name=name, command=sys.executable, args=(str(TEST_SERVER),))
+
+
+async def test_run_task_uses_mcp_tools_and_stops_the_servers(tmp_path: Path) -> None:
+    add = ToolCall(id="1", name="test__add", arguments={"a": 20, "b": 22})
+    client = ClosingFake(
+        [
+            ModelResponse(
+                message=Message(role="assistant", content=None, tool_calls=(add,)),
+                stop_reason=StopReason.TOOL_CALLS,
+            ),
+            _reply("It is 42."),
+        ]
+    )
+    out = io.StringIO()
+    servers = [_test_server(), McpServerConfig(name="broken", command="no-such-server-xyz")]
+    ok = await run_task(
+        "add", client, tmp_path, approver=AutoApprover(True), mcp_servers=servers, out=out
+    )
+    assert ok and client.closed
+    text = out.getvalue()
+    assert "warning: MCP server broken unavailable" in text
+    assert "MCP: 3 tool(s) from 2 server(s)" in text
+    assert "<- ok (2 chars)" in text
+    tools = client.calls[0][1]
+    assert tools is not None
+    assert "test__add" in [t.name for t in tools]
+    assert client.calls[1][0][-1].content == "42"
+
+
+async def test_list_mcp_tools_prints_tools_and_reports_failures() -> None:
+    out = io.StringIO()
+    assert await list_mcp_tools([], out=out)
+    assert out.getvalue() == "no MCP servers configured\n"
+    out = io.StringIO()
+    ok = await list_mcp_tools(
+        [_test_server(), McpServerConfig(name="broken", command="no-such-server-xyz")], out=out
+    )
+    assert not ok
+    lines = out.getvalue().splitlines()
+    assert lines[0].startswith("broken: unavailable: can't start")
+    assert lines[1:] == [
+        "test__echo: Return the text unchanged.",
+        "test__add: Add two integers.",
+        "test__fail: Always fails, so clients can test tool errors.",
+    ]
+
+
+def test_mcp_command_with_missing_config_exits_with_config_code(tmp_path: Path) -> None:
+    assert main(["mcp", "--mcp-config", str(tmp_path / "none.json")]) == EXIT_CONFIG
+
+
+def test_mcp_command_lists_tools_from_config_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "mcp.json"
+    entry = {"command": sys.executable, "args": [str(TEST_SERVER)]}
+    config.write_text(json.dumps({"mcpServers": {"demo": entry}}), encoding="utf-8")
+    assert main(["mcp", "--mcp-config", str(config)]) == 0
+    assert "demo__add: Add two integers." in capsys.readouterr().out

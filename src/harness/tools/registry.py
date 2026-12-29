@@ -55,7 +55,7 @@ class Tool[A: BaseModel](ABC):
               ``"additionalProperties": false``. Gemini rejects some JSON Schema features.
               Decide whether to strip or inline them here, or in the Gemini adapter.
         """
-        schema = _strip_titles(self.args_model.model_json_schema())
+        schema = strip_titles(self.args_model.model_json_schema())
         schema.pop("description", None)  # the args model's docstring; the tool has its own
         return ToolSpec(name=self.name, description=self.description, parameters=schema)
 
@@ -170,12 +170,12 @@ def _describe(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def _strip_titles(schema: Any) -> Any:
+def strip_titles(schema: Any) -> Any:
     """Drop Pydantic's ``title`` keys: the model gains nothing from them and they cost
     tokens on every request. Keys inside ``properties`` are field names, so a field that
     is itself called ``title`` is kept."""
     if isinstance(schema, list):
-        return [_strip_titles(item) for item in schema]
+        return [strip_titles(item) for item in schema]
     if not isinstance(schema, dict):
         return schema
     out: dict[str, Any] = {}
@@ -183,7 +183,7 @@ def _strip_titles(schema: Any) -> Any:
         if key == "title" and isinstance(value, str):
             continue
         if key in ("properties", "$defs") and isinstance(value, dict):
-            out[key] = {name: _strip_titles(sub) for name, sub in value.items()}
+            out[key] = {name: strip_titles(sub) for name, sub in value.items()}
         else:
-            out[key] = _strip_titles(value)
+            out[key] = strip_titles(value)
     return out
