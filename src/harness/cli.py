@@ -8,6 +8,7 @@ import json
 import logging
 import shlex
 import sys
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO, assert_never
@@ -30,7 +31,12 @@ from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
 from harness.tools.builtin.list_dir import ListDirTool
 from harness.tools.builtin.read_file import ReadFileTool
-from harness.tools.builtin.run_tests import RunTestsTool, TestCommand
+from harness.tools.builtin.run_tests import (
+    RunTestsTool,
+    TestCommand,
+    TestStatus,
+    parse_test_status,
+)
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
 from harness.tracing.trace import (
@@ -145,6 +151,7 @@ async def _chat_and_close(client: ModelClient) -> None:
 MAX_ARG_CHARS = 60
 MAX_CALL_CHARS = 200
 MAX_PREVIEW_CHARS = 120
+FULL_OUTPUT_INDENT = "   | "
 
 
 def _shorten(text: str, limit: int) -> str:
@@ -165,6 +172,8 @@ def _format_tool_finished(event: ToolFinished) -> str:
     output = event.result.output
     match event.outcome:
         case "ran":
+            if event.result.name == "run_tests" and (status := parse_test_status(output)):
+                return _format_test_status(status)
             return f"<- ok ({len(output):,} chars)"
         case "failed":
             return f"<- error: {_shorten(output, MAX_PREVIEW_CHARS)}"
@@ -176,6 +185,15 @@ def _format_tool_finished(event: ToolFinished) -> str:
             assert_never(event.outcome)
 
 
+def _format_test_status(status: TestStatus) -> str:
+    """``<- tests failed (exit code 1): 1 failed, 3 passed in 0.12s``."""
+    verdict = "passed" if status.passed else "failed"
+    line = f"<- tests {verdict} (exit code {status.exit_code})"
+    if status.summary:
+        line += f": {_shorten(status.summary, MAX_PREVIEW_CHARS)}"
+    return line
+
+
 _STOP_LABELS = {
     RunStopReason.FINISHED: "done",
     RunStopReason.MAX_STEPS: "stopped: step limit reached",
@@ -183,8 +201,11 @@ _STOP_LABELS = {
 }
 
 
-def render_event(event: Event, out: TextIO = sys.stdout) -> None:
-    """Print one agent event to ``out`` in a short, human-readable form."""
+def render_event(event: Event, out: TextIO = sys.stdout, *, full: bool = False) -> None:
+    """Print one agent event to ``out`` in a short, human-readable form.
+
+    With ``full``, a tool's whole output follows its result line, indented.
+    """
     match event:
         case StepStarted():
             line = f"-- step {event.step} --"
@@ -196,6 +217,10 @@ def render_event(event: Event, out: TextIO = sys.stdout) -> None:
             line = f"?  {event.name} needs approval: {event.reason}"
         case ToolFinished():
             line = _format_tool_finished(event)
+            if full and event.result.output:
+                line += "\n" + textwrap.indent(
+                    event.result.output, FULL_OUTPUT_INDENT, lambda _line: True
+                )
         case Done():
             line = (
                 f"{_STOP_LABELS[event.reason]} after {event.steps} step(s); "
@@ -294,8 +319,12 @@ async def run_task(
     return ok
 
 
-def replay(path: Path | None, trace_dir: Path, out: TextIO | None = None) -> None:
+def replay(
+    path: Path | None, trace_dir: Path, *, full: bool = False, out: TextIO | None = None
+) -> None:
     """Print a saved run as it looked live: ``path``, or the newest trace in ``trace_dir``.
+
+    With ``full``, every tool's whole output is printed too.
 
     Raises:
         TraceError: if there is no trace, or it can't be read.
@@ -310,7 +339,7 @@ def replay(path: Path | None, trace_dir: Path, out: TextIO | None = None) -> Non
     print(f"trace {path.name}: {header.model} in {header.repo}, {started}", file=stream)
     print(f"task: {header.task}", file=stream)
     for event in events:
-        render_event(event, stream)
+        render_event(event, stream, full=full)
     if not events or not isinstance(events[-1], Done | Error):
         print("[trace ends early: the run did not finish]", file=stream)
 
@@ -356,6 +385,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rep = sub.add_parser("replay", help="print a saved run trace")
     rep.add_argument("trace", nargs="?", type=Path, help="trace file (default: the newest)")
+    rep.add_argument("--full", action="store_true", help="also print every tool's full output")
     rep.add_argument(
         "--trace-dir",
         type=Path,
@@ -409,7 +439,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not finished:
                 return EXIT_ERROR
         elif args.command == "replay":
-            replay(args.trace, args.trace_dir)
+            replay(args.trace, args.trace_dir, full=args.full)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

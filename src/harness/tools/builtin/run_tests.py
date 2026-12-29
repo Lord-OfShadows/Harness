@@ -141,6 +141,34 @@ class RunTestsTool(Tool[RunTestsArgs]):
         return (target,)
 
 
+@dataclass(frozen=True)
+class TestStatus:
+    """What a ``run_tests`` result says, for front-ends to display."""
+
+    __test__ = False
+
+    exit_code: int
+    passed: bool
+    summary: str
+    """The last non-empty output line, where runners print their totals; may be empty."""
+
+
+_STATUS_LINE = re.compile(r"exit code (-?\d+) \((passed|failed)\)")
+
+
+def parse_test_status(output: str) -> TestStatus | None:
+    """Read back the status from a ``run_tests`` result, or ``None`` if it isn't one."""
+    lines = output.splitlines()
+    if len(lines) < 2 or not lines[0].startswith("$ "):
+        return None
+    match = _STATUS_LINE.fullmatch(lines[1])
+    if match is None:
+        return None
+    body = [line.strip() for line in lines[2:] if line.strip()]
+    summary = body[-1].strip("= ") if body else ""
+    return TestStatus(int(match[1]), match[2] == "passed", summary)
+
+
 def _tail(text: str) -> str:
     """The end of the output, where test runners print failures and the summary."""
     if len(text) <= MAX_OUTPUT_CHARS:

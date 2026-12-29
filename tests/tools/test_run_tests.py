@@ -15,7 +15,9 @@ from harness.tools.builtin.run_tests import (
     RunTestsArgs,
     RunTestsTool,
     TestCommand,
+    TestStatus,
     detect_test_command,
+    parse_test_status,
     scrubbed_env,
 )
 
@@ -133,3 +135,26 @@ async def test_unknown_command_or_missing_program_is_an_error(tmp_path: Path) ->
     missing = RunTestsTool(tmp_path, TestCommand(("no-such-program-xyz",)), env=ENV)
     with pytest.raises(ToolError, match="not installed"):
         await run(missing)
+
+
+# --- parse_test_status ------------------------------------------------------------------
+
+
+async def test_status_parsed_from_real_output(tmp_path: Path) -> None:
+    code = "import sys; print('lots of output'); print('=== 1 failed, 3 passed in 0.12s ==='); "
+    code += "sys.exit(1)"
+    out = await run(RunTestsTool(tmp_path, python(code), env=ENV))
+    assert parse_test_status(out) == TestStatus(1, False, "1 failed, 3 passed in 0.12s")
+
+
+async def test_status_of_a_silent_passing_run_has_no_summary(tmp_path: Path) -> None:
+    out = await run(RunTestsTool(tmp_path, python("pass"), env=ENV))
+    assert parse_test_status(out) == TestStatus(0, True, "")
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "just text", "$ go test\nsomething else", "no dollar\nexit code 0 (passed)"],
+)
+def test_status_is_none_for_other_text(output: str) -> None:
+    assert parse_test_status(output) is None

@@ -244,6 +244,36 @@ def test_render_event_names_why_the_run_stopped(reason: RunStopReason, label: st
     assert _render(Done(run_id=RUN, reason=reason, steps=20, usage=Usage())).startswith(label)
 
 
+def _tests_finished(output: str) -> ToolFinished:
+    result = ToolResult(call_id="c1", name="run_tests", output=output)
+    return ToolFinished(run_id=RUN, step=1, result=result, outcome="ran")
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (
+            "$ pytest -q\nexit code 1 (failed)\n\nF..\n=== 1 failed, 2 passed in 0.1s ===",
+            "<- tests failed (exit code 1): 1 failed, 2 passed in 0.1s\n",
+        ),
+        (
+            "$ go test ./...\nexit code 0 (passed)\n\nok  pkg 0.2s",
+            "<- tests passed (exit code 0): ok  pkg 0.2s\n",
+        ),
+        ("$ true\nexit code 0 (passed)", "<- tests passed (exit code 0)\n"),
+        ("not the usual format", "<- ok (20 chars)\n"),
+    ],
+)
+def test_render_event_shows_whether_tests_passed(output: str, expected: str) -> None:
+    assert _render(_tests_finished(output)) == expected
+
+
+def test_render_event_full_adds_indented_output() -> None:
+    out = io.StringIO()
+    render_event(_finished("ran", "line one\n\nline three"), out, full=True)
+    assert out.getvalue() == "<- ok (20 chars)\n   | line one\n   | \n   | line three\n"
+
+
 def test_render_event_truncates_long_tool_output() -> None:
     line = _render(_finished("failed", "boom " * 100, True))
     assert line.endswith("...\n")
@@ -448,6 +478,17 @@ async def test_run_task_without_trace_dir_writes_nothing(tmp_path: Path) -> None
     )
     assert "trace:" not in out.getvalue()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_replay_full_prints_tool_output(tmp_path: Path) -> None:
+    result = ToolResult(call_id="c1", name="read_file", output="hello")
+    with TraceWriter(tmp_path, TraceHeader(task="t", model="m", repo="r")) as writer:
+        writer.write(ToolFinished(run_id="r1", step=1, result=result, outcome="ran"))
+    short, full = io.StringIO(), io.StringIO()
+    replay(writer.path, tmp_path, out=short)
+    replay(writer.path, tmp_path, full=True, out=full)
+    assert "   | hello" not in short.getvalue()
+    assert "<- ok (5 chars)\n   | hello\n" in full.getvalue()
 
 
 def test_replay_marks_an_unfinished_run(tmp_path: Path) -> None:
