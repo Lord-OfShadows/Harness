@@ -24,7 +24,7 @@ from harness.agent.events import (
     ToolFinished,
 )
 from harness.config import Settings, load_settings
-from harness.errors import ConfigError, HarnessError, ModelError
+from harness.errors import ConfigError, HarnessError, ModelError, TraceError
 from harness.models.base import ModelClient
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
@@ -33,6 +33,13 @@ from harness.tools.builtin.read_file import ReadFileTool
 from harness.tools.builtin.run_tests import RunTestsTool, TestCommand
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
+from harness.tracing.trace import (
+    DEFAULT_TRACE_DIR,
+    TraceHeader,
+    TraceWriter,
+    latest_trace,
+    read_trace,
+)
 from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
 
 log = logging.getLogger(__name__)
@@ -250,10 +257,12 @@ async def run_task(
     *,
     test_command: TestCommand | None = None,
     approver: Approver | None = None,
+    trace_dir: Path | None = None,
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
 
+    Events are also written to a trace in ``trace_dir`` unless it is ``None``.
     Returns ``False`` if the run ended with ``Error``.
     """
     from harness.agent.loop import AgentCore
@@ -265,14 +274,45 @@ async def run_task(
         approver=approver if approver is not None else StdinApprover(),
     )
     stream = out if out is not None else sys.stdout
+    trace = None
+    if trace_dir is not None:
+        header = TraceHeader(task=task, model=client.name, repo=str(root.resolve()))
+        trace = TraceWriter(trace_dir, header)
     ok = True
     try:
         async for event in core.run_loop(task):
+            if trace is not None:
+                trace.write(event)
             render_event(event, stream)
             ok = not isinstance(event, Error)
     finally:
         await client.aclose()
+        if trace is not None:
+            trace.close()
+            if trace.path is not None:
+                print(f"trace: {trace.path}", file=stream)
     return ok
+
+
+def replay(path: Path | None, trace_dir: Path, out: TextIO | None = None) -> None:
+    """Print a saved run as it looked live: ``path``, or the newest trace in ``trace_dir``.
+
+    Raises:
+        TraceError: if there is no trace, or it can't be read.
+    """
+    stream = out if out is not None else sys.stdout
+    if path is None:
+        path = latest_trace(trace_dir)
+        if path is None:
+            raise TraceError(f"no traces in {trace_dir}")
+    header, events = read_trace(path)
+    started = header.started_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+    print(f"trace {path.name}: {header.model} in {header.repo}, {started}", file=stream)
+    print(f"task: {header.task}", file=stream)
+    for event in events:
+        render_event(event, stream)
+    if not events or not isinstance(events[-1], Done | Error):
+        print("[trace ends early: the run did not finish]", file=stream)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -305,6 +345,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "--provider",
         choices=["gemini", "ollama"],
         help="override MODEL_PROVIDER from the environment",
+    )
+    run.add_argument(
+        "--trace-dir",
+        type=Path,
+        default=DEFAULT_TRACE_DIR,
+        help=f"where to save the run's trace (default: {DEFAULT_TRACE_DIR})",
+    )
+    run.add_argument("--no-trace", action="store_true", help="don't save a trace")
+
+    rep = sub.add_parser("replay", help="print a saved run trace")
+    rep.add_argument("trace", nargs="?", type=Path, help="trace file (default: the newest)")
+    rep.add_argument(
+        "--trace-dir",
+        type=Path,
+        default=DEFAULT_TRACE_DIR,
+        help=f"where to look for the newest trace (default: {DEFAULT_TRACE_DIR})",
     )
     return parser
 
@@ -340,8 +396,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             test_command = (
                 TestCommand(tuple(shlex.split(args.test_command))) if args.test_command else None
             )
-            if not asyncio.run(run_task(args.task, client, args.repo, test_command=test_command)):
+            trace_dir = None if args.no_trace else args.trace_dir
+            finished = asyncio.run(
+                run_task(
+                    args.task,
+                    client,
+                    args.repo,
+                    test_command=test_command,
+                    trace_dir=trace_dir,
+                )
+            )
+            if not finished:
                 return EXIT_ERROR
+        elif args.command == "replay":
+            replay(args.trace, args.trace_dir)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

@@ -84,7 +84,7 @@ Each component owns one job and depends only on the components below it. The rul
 - Runs the loop (section 2) over a `ModelClient` and a tool registry, with the stop conditions listed there.
 - A tool failure is returned to the model as a tool result, not raised, so the model can react to it. A model call that still fails after retries ends the run with an `Error` event; any other exception is a bug and propagates (D-24).
 - It **never touches the terminal or HTTP.** `AgentCore` is built once with a client, registry, policy, approver and limits; `AgentCore.run_loop(task)` is an async generator that yields the events listed in section 2. Each event has a `type` field, so its JSON is self-describing (D-5). It asks the injected approver whenever the permission policy says "ask" (D-24).
-- Tracing (`harness/tracing/`, M2–3) writes a JSON trace of each run's events, which a replay command can step through.
+- Tracing (`harness/tracing/`) is a front-end-side subscriber: the CLI writes each event to a JSONL trace in `~/.harness/traces/`, and `harness replay` prints a saved run the way it looked live (D-43). The core doesn't know traces exist.
 
 ### Tools and permissions (`harness/tools/`, M3)
 

@@ -26,6 +26,7 @@ from harness.agent.events import (
 )
 from harness.cli import (
     EXIT_CONFIG,
+    EXIT_ERROR,
     ReadFn,
     StdinApprover,
     _build_parser,
@@ -34,6 +35,7 @@ from harness.cli import (
     build_registry,
     main,
     render_event,
+    replay,
     run_chat,
     run_task,
 )
@@ -45,6 +47,7 @@ from harness.models.ollama import OllamaClient
 from harness.models.ratelimit import RateLimitedClient
 from harness.tools.builtin.run_tests import RunTestsTool, TestCommand
 from harness.tools.permissions import AutoApprover, Verdict
+from harness.tracing.trace import DEFAULT_TRACE_DIR, TraceHeader, TraceWriter
 from harness.types import Message, ModelResponse, StopReason, ToolCall, ToolResult, Usage
 
 # --- argument parsing ----------------------------------------------------------------
@@ -415,3 +418,54 @@ async def test_run_task_fixes_a_bug_end_to_end(tmp_path: Path) -> None:
     assert test_result.content is not None
     assert "exit code 0 (passed)" in test_result.content
     assert "?  edit_file needs approval" in out.getvalue()
+
+
+# --- tracing and replay -----------------------------------------------------------------
+
+
+async def test_run_task_saves_a_trace_that_replay_prints_the_same(tmp_path: Path) -> None:
+    client = ClosingFake([_reply("All good.")])
+    live = io.StringIO()
+    traces = tmp_path / "traces"
+    await run_task(
+        "check", client, tmp_path, approver=AutoApprover(False), trace_dir=traces, out=live
+    )
+    [path] = list(traces.iterdir())
+    assert live.getvalue().endswith(f"trace: {path}\n")
+
+    replayed = io.StringIO()
+    replay(None, traces, out=replayed)
+    lines = replayed.getvalue().splitlines()
+    assert lines[0].startswith(f"trace {path.name}: fake in {tmp_path.resolve()}")
+    assert lines[1] == "task: check"
+    assert lines[2:] == live.getvalue().splitlines()[:-1]
+
+
+async def test_run_task_without_trace_dir_writes_nothing(tmp_path: Path) -> None:
+    out = io.StringIO()
+    await run_task(
+        "check", ClosingFake([_reply("ok")]), tmp_path, approver=AutoApprover(False), out=out
+    )
+    assert "trace:" not in out.getvalue()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_replay_marks_an_unfinished_run(tmp_path: Path) -> None:
+    with TraceWriter(tmp_path, TraceHeader(task="t", model="m", repo="r")) as writer:
+        writer.write(StepStarted(run_id="r1", step=1))
+    out = io.StringIO()
+    replay(writer.path, tmp_path, out=out)
+    assert out.getvalue().splitlines()[-2:] == [
+        "-- step 1 --",
+        "[trace ends early: the run did not finish]",
+    ]
+
+
+def test_replay_command_without_traces_exits_with_error(tmp_path: Path) -> None:
+    assert main(["replay", "--trace-dir", str(tmp_path)]) == EXIT_ERROR
+
+
+def test_run_parses_trace_options() -> None:
+    args = _build_parser().parse_args(["run", "t", "--no-trace", "--trace-dir", "x"])
+    assert (args.no_trace, args.trace_dir) == (True, Path("x"))
+    assert _build_parser().parse_args(["run", "t"]).trace_dir == DEFAULT_TRACE_DIR

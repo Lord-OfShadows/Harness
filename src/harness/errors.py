@@ -11,6 +11,10 @@ class ConfigError(HarnessError):
     """Settings are missing or invalid (e.g. no GEMINI_API_KEY for provider=gemini)."""
 
 
+class TraceError(HarnessError):
+    """A trace file is missing, unreadable or not in the expected format."""
+
+
 class ModelError(HarnessError):
     """Base class for failures talking to a model provider."""
 
