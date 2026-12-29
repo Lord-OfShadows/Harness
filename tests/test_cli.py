@@ -283,6 +283,17 @@ def test_render_event_truncates_long_tool_output() -> None:
     assert len(line) < 150
 
 
+def test_render_event_shows_path_first() -> None:
+    event = ToolCallRequested(
+        run_id=RUN,
+        step=1,
+        call_id="c1",
+        name="edit_file",
+        arguments={"new_text": "b", "old_text": "a", "path": "x.py"},
+    )
+    assert _render(event) == '-> edit_file(path="x.py", new_text="b", old_text="a")\n'
+
+
 def test_render_event_shortens_long_arguments_and_keeps_one_line() -> None:
     event = ToolCallRequested(
         run_id=RUN, step=1, call_id="c1", name="edit_file", arguments={"text": "a\nb" * 500}
@@ -316,7 +327,7 @@ async def test_stdin_approver_eof_refuses() -> None:
     assert await StdinApprover(read=_reader()).approve(CALL) is False
 
 
-async def test_stdin_approver_prompt_shows_the_call() -> None:
+async def test_stdin_approver_prompt_names_only_the_tool() -> None:
     prompts: list[str] = []
 
     def read(prompt: str) -> str:
@@ -324,7 +335,7 @@ async def test_stdin_approver_prompt_shows_the_call() -> None:
         return "n"
 
     await StdinApprover(read=read).approve(CALL)
-    assert prompts == ['Allow edit_file(path="a.py")? [y/N] ']
+    assert prompts == ["Allow edit_file? [y/N] "]
 
 
 # --- build_registry and build_policy ---------------------------------------------------
@@ -336,6 +347,12 @@ def test_build_policy_allows_read_tools_and_asks_for_others() -> None:
         assert policy.decide(ToolCall(id="c", name=name)).verdict is Verdict.ALLOW
     for name in ("edit_file", "run_tests"):
         assert policy.decide(ToolCall(id="c", name=name)).verdict is Verdict.ASK
+
+
+def test_build_policy_allows_the_given_names() -> None:
+    policy = build_policy(["code__search_code"])
+    assert policy.decide(ToolCall(id="c", name="code__search_code")).verdict is Verdict.ALLOW
+    assert policy.decide(ToolCall(id="c", name="edit_file")).verdict is Verdict.ASK
 
 
 async def test_build_registry_registers_the_builtin_tools(tmp_path: Path) -> None:
@@ -549,6 +566,27 @@ async def test_run_task_uses_mcp_tools_and_stops_the_servers(tmp_path: Path) -> 
     assert tools is not None
     assert "test__add" in [t.name for t in tools]
     assert client.calls[1][0][-1].content == "42"
+
+
+async def test_run_task_runs_allowed_mcp_tools_without_asking(tmp_path: Path) -> None:
+    add = ToolCall(id="1", name="test__add", arguments={"a": 1, "b": 2})
+    client = ClosingFake(
+        [
+            ModelResponse(
+                message=Message(role="assistant", content=None, tool_calls=(add,)),
+                stop_reason=StopReason.TOOL_CALLS,
+            ),
+            _reply("3"),
+        ]
+    )
+    server = _test_server().model_copy(update={"allow_tools": ("add",)})
+    out = io.StringIO()
+    ok = await run_task(
+        "add", client, tmp_path, approver=AutoApprover(False), mcp_servers=[server], out=out
+    )
+    assert ok
+    assert "needs approval" not in out.getvalue()
+    assert client.calls[1][0][-1].content == "3"
 
 
 async def test_list_mcp_tools_prints_tools_and_reports_failures() -> None:

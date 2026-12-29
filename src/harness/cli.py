@@ -9,7 +9,7 @@ import logging
 import shlex
 import sys
 import textwrap
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, TextIO, assert_never
@@ -156,6 +156,7 @@ MAX_ARG_CHARS = 60
 MAX_CALL_CHARS = 200
 MAX_PREVIEW_CHARS = 120
 FULL_OUTPUT_INDENT = "   | "
+LEADING_ARGS = ("path",)
 
 
 def _shorten(text: str, limit: int) -> str:
@@ -164,12 +165,17 @@ def _shorten(text: str, limit: int) -> str:
 
 
 def _format_call(name: str, arguments: Mapping[str, Any]) -> str:
-    """``read_file(path="src/x.py")``, with long values and long calls shortened."""
-    args = ", ".join(
-        f"{key}={_shorten(json.dumps(value, ensure_ascii=False, default=str), MAX_ARG_CHARS)}"
-        for key, value in arguments.items()
-    )
+    """``read_file(path="src/x.py")``, with long values and long calls shortened.
+
+    ``path`` comes first; other arguments keep the model's order (Gemini sorts them).
+    """
+    keys = sorted(arguments, key=lambda key: key not in LEADING_ARGS)
+    args = ", ".join(f"{key}={_format_value(arguments[key])}" for key in keys)
     return _shorten(f"{name}({args})", MAX_CALL_CHARS)
+
+
+def _format_value(value: Any) -> str:
+    return _shorten(json.dumps(value, ensure_ascii=False, default=str), MAX_ARG_CHARS)
 
 
 def _format_tool_finished(event: ToolFinished) -> str:
@@ -243,6 +249,8 @@ def render_event(event: Event, out: TextIO = sys.stdout, *, full: bool = False) 
 class StdinApprover:
     """``Approver`` for the CLI: asks on the terminal whether a call may run.
 
+    The prompt names only the tool: the ``->`` line just above already shows the call.
+
     Only ``y`` or ``yes`` allows; anything else, an empty line or EOF refuses.
     """
 
@@ -250,7 +258,7 @@ class StdinApprover:
         self._read = read
 
     async def approve(self, call: ToolCall) -> bool:
-        prompt = f"Allow {_format_call(call.name, call.arguments)}? [y/N] "
+        prompt = f"Allow {call.name}? [y/N] "
         try:
             answer = await asyncio.to_thread(self._read, prompt)
         except EOFError:
@@ -272,11 +280,18 @@ def build_registry(root: Path, test_command: TestCommand | None = None) -> ToolR
     return registry
 
 
-def build_policy() -> PermissionPolicy:
-    """The CLI's default policy: reading tools are ``Verdict.ALLOW``, everything else
-    ``Verdict.ASK``.
+def build_policy(allowed: Iterable[str] = ()) -> PermissionPolicy:
+    """The CLI's default policy: reading tools and ``allowed`` are ``Verdict.ALLOW``,
+    everything else ``Verdict.ASK``.
     """
-    return PermissionPolicy({name: Verdict.ALLOW for name in READ_ONLY_TOOLS}, default=Verdict.ASK)
+    names = (*READ_ONLY_TOOLS, *allowed)
+    return PermissionPolicy({name: Verdict.ALLOW for name in names}, default=Verdict.ASK)
+
+
+def allowed_mcp_tools(tools: Sequence[McpTool], servers: Sequence[McpServerConfig]) -> list[str]:
+    """Names of the MCP tools that their server's ``allowTools`` lets run without asking."""
+    allow = {server.name: set(server.allow_tools) for server in servers}
+    return [tool.name for tool in tools if tool.info.name in allow.get(tool.client.name, ())]
 
 
 async def run_task(
@@ -300,13 +315,15 @@ async def run_task(
     async with AsyncExitStack() as stack:
         stack.push_async_callback(client.aclose)
         registry = build_registry(root, test_command)
-        for tool in await _connect_mcp(mcp_servers, stack, stream):
+        mcp_tools = await _connect_mcp(mcp_servers, stack, stream)
+        for tool in mcp_tools:
             registry.register(tool)
         return await _run_and_render(
             task,
             client,
             root,
             registry,
+            build_policy(allowed_mcp_tools(mcp_tools, mcp_servers)),
             approver if approver is not None else StdinApprover(),
             trace_dir,
             stream,
@@ -332,13 +349,14 @@ async def _run_and_render(
     client: ModelClient,
     root: Path,
     registry: ToolRegistry,
+    policy: PermissionPolicy,
     approver: Approver,
     trace_dir: Path | None,
     stream: TextIO,
 ) -> bool:
     from harness.agent.loop import AgentCore
 
-    core = AgentCore(client=client, registry=registry, policy=build_policy(), approver=approver)
+    core = AgentCore(client=client, registry=registry, policy=policy, approver=approver)
     trace = None
     if trace_dir is not None:
         header = TraceHeader(task=task, model=client.name, repo=str(root.resolve()))

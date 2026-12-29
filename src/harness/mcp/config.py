@@ -8,6 +8,9 @@ server entries can be copied over::
         "code_search": {"command": "uv", "args": ["run", "code-search"], "env": {}}
       }
     }
+
+``allowTools`` is Harness's own addition: the server's tool names (as the server spells
+them) that may run without asking, e.g. ``"allowTools": ["search_code"]`` (D-62).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ SERVER_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 class McpServerConfig(BaseModel):
     """How to start one server. ``name`` is the key it had under ``mcpServers``."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", validate_by_name=True)
 
     name: str
     type: Literal["stdio"] = "stdio"
@@ -36,6 +39,8 @@ class McpServerConfig(BaseModel):
     args: tuple[str, ...] = ()
     env: dict[str, str] = Field(default_factory=dict)
     """Extra environment variables for the server, on top of a scrubbed copy of ours."""
+    allow_tools: tuple[str, ...] = Field(default=(), alias="allowTools")
+    """Tools of this server that run without asking (``Verdict.ALLOW``)."""
 
     @field_validator("name")
     @classmethod

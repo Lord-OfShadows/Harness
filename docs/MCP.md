@@ -82,3 +82,9 @@ The two that matter most later: the allowlist is safer (a new secret named, say,
 ```
 
 `uv run harness mcp --mcp-config mcp.json` lists `time__get_current_time`, `time__convert_time` and `time__get_time_ago`. A live run ("What time is it in Tokyo, and how far ahead of India is it?") used two of them and answered in 3 steps. The reference filesystem server (`npx @modelcontextprotocol/server-filesystem`) failed on 2026-12-29 with `ERR_MODULE_NOT_FOUND` from the npm package itself; Harness reported it as unavailable and carried on.
+
+Harness asks before every MCP tool call. To let a read-only tool run without asking, list it (by the server's own name for it) under `allowTools`, a Harness-only key (D-62):
+
+```json
+{"mcpServers": {"code": {"command": "uv", "args": ["run", "harness-code-search", "serve", "--repo", "../gfs"], "allowTools": ["search_code"]}}}
+```
