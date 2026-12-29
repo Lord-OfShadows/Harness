@@ -1,0 +1,31 @@
+{
+  "repo": "https://github.com/Lord-OfShadows/gfs",
+  "commit": "19c9510",
+  "note": "Relevant answers are path#name (a chunk's path and declared name). A query counts as found at rank r if any relevant chunk is at rank r.",
+  "queries": [
+    {"query": "how does the coordinator decide a chunkserver is dead", "relevant": ["internal/coordinator/nodes.go#Registry.Sweep", "internal/coordinator/nodes.go#SuspectAfter, UnavailableAfter, SweepEvery"]},
+    {"query": "copy a chunk to another node when replicas are lost", "relevant": ["internal/coordinator/repair.go#Repairer.RunOnce", "internal/coordinator/repair.go#Repairer.repairOne", "internal/chunkserver/server.go#Server.CopyChunk", "internal/coordinator/repair.go#Repairer"]},
+    {"query": "where is the checksum of uploaded chunk data verified on the storage node", "relevant": ["internal/chunkserver/server.go#Server.WriteChunk"]},
+    {"query": "stop chunk ids from escaping the storage directory", "relevant": ["internal/chunkserver/store.go#Store.path"]},
+    {"query": "split a local file into pieces and send it to the cluster", "relevant": ["internal/client/client.go#Client.Upload"]},
+    {"query": "tell the coordinator a replica is corrupted", "relevant": ["internal/client/client.go#Client.reportBadReplicas", "internal/coordinator/server.go#Server.ReportBadReplica"]},
+    {"query": "when does a newly created file become readable", "relevant": ["internal/coordinator/metadata.go#Metadata.ReportChunk"]},
+    {"query": "choose which servers hold each chunk so primaries are spread evenly", "relevant": ["internal/coordinator/metadata.go#pickNodes"]},
+    {"query": "sort replica locations so clients read from the healthiest first", "relevant": ["internal/coordinator/server.go#Server.orderReplicas", "internal/coordinator/server.go#replicaRank"]},
+    {"query": "pass the written data along to the next replica in the pipeline", "relevant": ["internal/chunkserver/server.go#Server.forwardChunk"]},
+    {"query": "find chunks with fewer copies than wanted", "relevant": ["internal/coordinator/metadata.go#Metadata.UnderReplicated"]},
+    {"query": "reject file names that are too long or contain control characters", "relevant": ["internal/coordinator/server.go#validatePath"]},
+    {"query": "convert storage errors into grpc status codes", "relevant": ["internal/chunkserver/server.go#toStatus", "internal/coordinator/server.go#toStatus"]},
+    {"query": "keep heartbeat calls from flooding the logs", "relevant": ["internal/grpclog/interceptors.go#logRPC"]},
+    {"query": "chunkserver periodically reports that it is alive", "relevant": ["internal/chunkserver/heartbeat.go#Server.RunHeartbeats", "internal/chunkserver/heartbeat.go#Server.sendHeartbeat"]},
+    {"query": "remove a file and clean up its data on the storage servers", "relevant": ["internal/coordinator/server.go#Server.DeleteFile", "internal/coordinator/server.go#Server.deleteChunks", "internal/coordinator/metadata.go#Metadata.DeleteFile"]},
+    {"query": "download a file without leaving a partial file behind on failure", "relevant": ["internal/client/client.go#Client.Download"]},
+    {"query": "should repair retry from a different source after a failed copy", "relevant": ["internal/coordinator/repair.go#anotherSourceMayWork"]},
+    {"query": "how many copies of every chunk does the system keep", "relevant": ["internal/coordinator/metadata.go#ReplicationFactor", "internal/coordinator/metadata.go#Metadata.SetReplication", "internal/coordinator/metadata.go#Metadata.Replication"]},
+    {"query": "reuse cached grpc connections to storage nodes", "relevant": ["internal/client/client.go#Client.chunkserver", "internal/chunkserver/server.go#Server.peer", "internal/coordinator/repair.go#Repairer.chunkserver"]},
+    {"query": "make file creation safe to retry", "relevant": ["internal/client/client.go#newOperationID", "internal/coordinator/metadata.go#Metadata.CreateFile", "internal/coordinator/server.go#Server.CreateFile"]},
+    {"query": "UnderReplicated", "relevant": ["internal/coordinator/metadata.go#Metadata.UnderReplicated"]},
+    {"query": "ErrChunkCorrupted", "relevant": ["internal/client/client.go#ErrChunkCorrupted"]},
+    {"query": "pickDestination", "relevant": ["internal/coordinator/repair.go#pickDestination"]}
+  ]
+}
