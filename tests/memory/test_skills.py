@@ -95,3 +95,8 @@ async def test_load_skill_tool_returns_the_body(tmp_path: Path) -> None:
     assert ok.output == "Use `go test ./...`." and not ok.is_error
     bad = await registry.execute(ToolCall(id="2", name="load_skill", arguments={"name": "x"}))
     assert bad.is_error and "no skill named 'x'" in bad.output
+
+
+def test_the_example_skill_is_valid() -> None:
+    example = Path(__file__).parents[2] / "examples" / "skills" / "go-tests" / "SKILL.md"
+    assert parse_skill(example).name == "go-tests"

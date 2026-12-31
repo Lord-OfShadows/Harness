@@ -95,7 +95,8 @@ class RememberTool(Tool[RememberArgs]):
     description = (
         "Save a short note for future runs on this repository: how to build or test it, "
         "where things live, a pitfall you hit. Notes are shown to you at the start of every "
-        "run. Don't save what the code or README already says, or anything secret."
+        "run. Save facts that stay true, not a log of what you changed in this run; don't "
+        "save what the code or README already says, or anything secret."
     )
     args_model = RememberArgs
 
