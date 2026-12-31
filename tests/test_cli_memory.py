@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli import _build_parser, list_skills, run_task, show_notes
+from harness.cli import EXIT_CONFIG, _build_parser, list_skills, main, run_task, show_notes
 from harness.errors import ConfigError
 from harness.memory.notes import NotesStore
 from harness.models.fake import FakeModelClient
+from harness.patterns.spec import spec_task
 from harness.tools.builtin.run_tests import TestCommand
 from harness.tools.permissions import AutoApprover
 from harness.types import Message, ModelResponse, StopReason, ToolCall
@@ -165,3 +166,26 @@ async def test_run_task_with_check_runs_the_tests(repo: Path, exit_code: int, ok
     else:
         assert "== check tests failed (attempt 3)" in text
         assert "stopped: the self-check still fails" in text
+
+
+async def test_run_task_with_spec_plans_and_reviews(repo: Path) -> None:
+    client = ClosingFake(
+        [
+            reply("1. do it"),  # plan
+            reply("done"),  # final answer
+            reply("criterion: met\nVERDICT: PASS"),  # review
+        ]
+    )
+    out = io.StringIO()
+    ok = await run_task(
+        spec_task("# Spec"), client, repo, approver=AutoApprover(False), spec="# Spec", out=out
+    )
+    assert ok and client.remaining == 0
+    text = out.getvalue()
+    assert text.startswith("-- plan --")
+    assert "== check review passed (attempt 1): VERDICT: PASS" in text
+
+
+@pytest.mark.parametrize("argv", [["run"], ["run", "t", "--spec", "s.md"]])
+def test_run_needs_exactly_one_of_task_and_spec(argv: list[str]) -> None:
+    assert main(argv) == EXIT_CONFIG

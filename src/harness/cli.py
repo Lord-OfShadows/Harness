@@ -45,8 +45,9 @@ from harness.memory.skills import (
     skill_dirs,
 )
 from harness.models.base import ModelClient
-from harness.patterns.check import Checker, TestsCheck
+from harness.patterns.check import AllChecks, Checker, TestsCheck
 from harness.patterns.plan import Planner
+from harness.patterns.spec import ReviewCheck, load_spec, spec_task
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
 from harness.tools.builtin.list_dir import ListDirTool
@@ -347,6 +348,7 @@ async def run_task(
     context: ContextManager | None = None,
     plan: bool = False,
     check: bool = False,
+    spec: str | None = None,
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
@@ -358,6 +360,9 @@ async def run_task(
     ``context`` keeps the history within its budget (none: the history is never shortened).
     With ``plan``, the model writes a plan before the first step (D-69). With ``check``,
     the tests run after each final answer and failures go back to the model (D-70).
+    With ``spec`` (the spec's text; ``task`` should come from ``spec_task``), the run also
+    plans, and a review against the spec joins the checks; tests run if a command is known
+    (D-71).
     Returns ``False`` if the run ended with ``Error`` or a failing self-check.
 
     Raises:
@@ -381,17 +386,25 @@ async def run_task(
             approver=approver if approver is not None else StdinApprover(),
             system_prompt=system_prompt,
             context=context,
-            planner=Planner() if plan else None,
-            checker=_build_checker(registry) if check else None,
+            planner=Planner() if plan or spec is not None else None,
+            checker=_build_checker(registry, check=check, spec=spec),
         )
         return await _run_and_render(task, client, root, core, trace_dir, stream)
 
 
-def _build_checker(registry: ToolRegistry) -> Checker:
-    tool = registry.get("run_tests")
-    if not isinstance(tool, RunTestsTool) or tool.command is None:
-        raise ConfigError("--check needs a test command: none was detected; use --test-command")
-    return TestsCheck(registry)
+def _build_checker(registry: ToolRegistry, *, check: bool, spec: str | None) -> Checker | None:
+    checks: list[Checker] = []
+    if check or spec is not None:
+        tool = registry.get("run_tests")
+        if isinstance(tool, RunTestsTool) and tool.command is not None:
+            checks.append(TestsCheck(registry))
+        elif check:
+            raise ConfigError("--check needs a test command: none was detected; use --test-command")
+    if spec is not None:
+        checks.append(ReviewCheck(spec))
+    if not checks:
+        return None
+    return checks[0] if len(checks) == 1 else AllChecks(checks)
 
 
 def _add_memory(
@@ -565,7 +578,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     run = sub.add_parser("run", help="run the agent on a task in a repository")
-    run.add_argument("task", help="what the agent should do, in plain words")
+    run.add_argument("task", nargs="?", help="what the agent should do, in plain words")
+    run.add_argument(
+        "--spec",
+        type=Path,
+        metavar="FILE",
+        help="take the task from a spec file with acceptance criteria (plans and checks too)",
+    )
     run.add_argument(
         "--repo",
         type=Path,
@@ -668,6 +687,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "run":
             if not args.repo.is_dir():
                 raise ConfigError(f"--repo {args.repo} is not a directory")
+            if (args.task is None) == (args.spec is None):
+                raise ConfigError("give either a task or --spec FILE")
+            spec = load_spec(args.spec) if args.spec is not None else None
+            task = spec_task(spec) if spec is not None else args.task
             settings = load_settings(provider=args.provider)
             client = build_client(settings)
             test_command = (
@@ -677,7 +700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             servers = _mcp_servers(args.mcp_config)
             finished = asyncio.run(
                 run_task(
-                    args.task,
+                    task,
                     client,
                     args.repo,
                     test_command=test_command,
@@ -689,6 +712,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     context=ContextManager(budget_tokens=settings.context_tokens),
                     plan=args.plan,
                     check=args.check,
+                    spec=spec,
                 )
             )
             if not finished:
