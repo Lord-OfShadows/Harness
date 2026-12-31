@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TextIO, assert_never
 
 from harness.agent.events import (
+    ContextCompacted,
     Done,
     Error,
     Event,
@@ -242,6 +243,11 @@ def render_event(event: Event, out: TextIO = sys.stdout, *, full: bool = False) 
                 line += "\n" + textwrap.indent(
                     event.result.output, FULL_OUTPUT_INDENT, lambda _line: True
                 )
+        case ContextCompacted():
+            line = (
+                f"~  context compacted: {event.removed_messages} message(s) summarised "
+                f"(about {event.tokens_before:,} -> {event.tokens_after:,} tokens)"
+            )
         case Done():
             line = (
                 f"{_STOP_LABELS[event.reason]} after {event.steps} step(s); "

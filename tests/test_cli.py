@@ -14,6 +14,7 @@ from typing import cast
 import pytest
 
 from harness.agent.events import (
+    ContextCompacted,
     Done,
     Error,
     Event,
@@ -229,6 +230,17 @@ def _finished(outcome: ToolOutcome, output: str, is_error: bool = False) -> Tool
                 usage=Usage(),
             ),
             "error (QuotaExhaustedError): daily quota used up\ntokens used: in ?, out ?\n",
+        ),
+        (
+            ContextCompacted(
+                run_id=RUN,
+                step=5,
+                removed_messages=12,
+                tokens_before=52_300,
+                tokens_after=9_800,
+                usage=Usage(),
+            ),
+            "~  context compacted: 12 message(s) summarised (about 52,300 -> 9,800 tokens)\n",
         ),
     ],
 )

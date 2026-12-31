@@ -63,6 +63,17 @@ class ToolFinished(_EventBase):
     outcome: ToolOutcome
 
 
+class ContextCompacted(_EventBase):
+    """Older turns were summarised to fit the context budget (D-68)."""
+
+    type: Literal["context_compacted"] = "context_compacted"
+    step: int = Field(ge=1)
+    removed_messages: int = Field(ge=1)
+    tokens_before: int
+    tokens_after: int
+    usage: Usage
+
+
 class Done(_EventBase):
     type: Literal["done"] = "done"
     reason: RunStopReason
@@ -82,7 +93,14 @@ class Error(_EventBase):
 
 
 Event = Annotated[
-    StepStarted | ModelText | ToolCallRequested | PermissionRequired | ToolFinished | Done | Error,
+    StepStarted
+    | ModelText
+    | ToolCallRequested
+    | PermissionRequired
+    | ToolFinished
+    | ContextCompacted
+    | Done
+    | Error,
     Field(discriminator="type"),
 ]
 

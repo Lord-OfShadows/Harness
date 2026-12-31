@@ -1,10 +1,12 @@
-"""``ContextManager``: what the loop calls to keep the history within a budget (D-66, D-67)."""
+"""``ContextManager``: what the loop calls to keep the history within a budget (D-66 to D-68)."""
 
 from __future__ import annotations
 
 import logging
 
 from harness.context.budget import clip_text, estimate_history, estimate_message
+from harness.context.compact import Compaction, compact
+from harness.models.base import ModelClient
 from harness.types import Message, ToolResult
 
 log = logging.getLogger(__name__)
@@ -21,6 +23,8 @@ class ContextManager:
     - ``clip``: a result's output is cut to ``max_output_chars`` as it enters the history.
     - ``trim``: past ``budget_tokens``, outputs of old tool calls become a one-line note,
       oldest first; the last ``keep_recent_turns`` model turns are never touched.
+    - ``compact``: if trimming wasn't enough, everything between the task and the recent
+      turns is summarised by the model into the task message.
 
     Raises:
         ValueError: if a limit is below its minimum.
@@ -89,3 +93,11 @@ class ContextManager:
                 break
         log.info("trimmed old tool outputs: history is now about %d tokens", tokens)
         return trimmed
+
+    async def compact(self, history: list[Message], client: ModelClient) -> Compaction | None:
+        """Summarise the older turns of ``history`` (see ``context.compact.compact``).
+
+        Raises:
+            ModelError: if the summarising call fails.
+        """
+        return await compact(history, self.recent_start(history), client)

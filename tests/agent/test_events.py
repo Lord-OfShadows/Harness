@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from harness.agent.events import (
+    ContextCompacted,
     Done,
     Error,
     Event,
@@ -26,6 +27,7 @@ ALL_EVENT_CLASSES: set[type[BaseModel]] = {
     ToolCallRequested,
     PermissionRequired,
     ToolFinished,
+    ContextCompacted,
     Done,
     Error,
 }
@@ -46,6 +48,15 @@ ONE_OF_EACH = [
         step=1,
         result=ToolResult(call_id="c1", name="read_file", output="print(1)"),
         outcome="ran",
+    ),
+    ContextCompacted(
+        run_id="r1",
+        at=AT,
+        step=2,
+        removed_messages=4,
+        tokens_before=60_000,
+        tokens_after=9_000,
+        usage=USAGE,
     ),
     Done(run_id="r1", at=AT, reason=RunStopReason.FINISHED, steps=2, usage=USAGE, final_text="ok"),
     Error(

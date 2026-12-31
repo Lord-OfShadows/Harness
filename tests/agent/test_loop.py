@@ -396,3 +396,39 @@ async def test_context_manager_trims_old_outputs_before_each_call() -> None:
     tool_contents = [m.content or "" for m in last_request if m.role == "tool"]
     assert tool_contents[0].startswith(TRIMMED_PREFIX)
     assert tool_contents[-1] == "out:" + big
+
+
+async def test_context_manager_compacts_when_trimming_is_not_enough() -> None:
+    from harness.agent.events import ContextCompacted
+    from harness.context.compact import PROGRESS_HEADER
+    from harness.context.manager import ContextManager
+
+    big = "z" * 6_000
+    setup = Setup(
+        reply(None, call("look", big, "a")),
+        reply("summary of a"),  # the compaction call
+        reply("done"),
+    )
+    # Calls with big arguments stay large after trimming, so only compaction can help.
+    setup.core.context = ContextManager(budget_tokens=1_000, keep_recent_turns=1)
+    setup.core.context.recent_start = lambda history: len(history)  # type: ignore[method-assign]
+    events = await setup.run()
+    compacted = [e for e in events if isinstance(e, ContextCompacted)]
+    assert len(compacted) == 1
+    assert compacted[0].step == 2 and compacted[0].removed_messages == 2
+    assert compacted[0].tokens_after < compacted[0].tokens_before
+    final = setup.client.calls[-1][0]
+    assert len(final) == 2 and PROGRESS_HEADER in (final[1].content or "")
+    end = last(events)
+    assert isinstance(end, Done) and end.usage == USAGE + USAGE + USAGE
+
+
+async def test_failed_compaction_ends_the_run_with_error() -> None:
+    from harness.context.manager import ContextManager
+
+    setup = Setup(reply(None, call("look", "q" * 6_000, "a")), QuotaExhaustedError("out"))
+    setup.core.context = ContextManager(budget_tokens=1_000, keep_recent_turns=1)
+    setup.core.context.recent_start = lambda history: len(history)  # type: ignore[method-assign]
+    events = await setup.run()
+    end = last(events)
+    assert isinstance(end, Error) and end.error_type == "QuotaExhaustedError"

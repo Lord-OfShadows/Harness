@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 
 from harness.agent.events import (
+    ContextCompacted,
     Done,
     Error,
     Event,
@@ -17,6 +18,7 @@ from harness.agent.events import (
     ToolFinished,
     ToolOutcome,
 )
+from harness.context.budget import estimate_history
 from harness.context.manager import ContextManager
 from harness.errors import ModelError
 from harness.models.base import ModelClient
@@ -83,7 +85,8 @@ class AgentCore:
             - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
             - With a ``context`` manager, long tool outputs are clipped in the history
               (not in the events), and old outputs are trimmed when the history is over
-              its budget.
+              its budget; if that isn't enough, older turns are summarised
+              (``ContextCompacted``).
         """
         run_id = uuid.uuid4().hex
         history = [
@@ -96,9 +99,23 @@ class AgentCore:
 
         for step in range(1, self.max_steps + 1):
             yield StepStarted(run_id=run_id, step=step)
-            if self.context is not None:
-                history = self.context.trim(history)
             try:
+                if self.context is not None:
+                    history = self.context.trim(history)
+                    if self.context.over_budget(history):
+                        before = estimate_history(history)
+                        compaction = await self.context.compact(history, self.client)
+                        if compaction is not None:
+                            history = compaction.history
+                            total = total + compaction.usage
+                            yield ContextCompacted(
+                                run_id=run_id,
+                                step=step,
+                                removed_messages=compaction.removed,
+                                tokens_before=before,
+                                tokens_after=estimate_history(history),
+                                usage=compaction.usage,
+                            )
                 response = await self.client.generate(history, specs)
             except ModelError as exc:
                 yield Error(
