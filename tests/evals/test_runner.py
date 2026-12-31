@@ -66,7 +66,7 @@ async def test_a_real_fix_passes(tmp_path: Path) -> None:
         200,
         20,
     )
-    assert result.trace is not None and Path(result.trace).exists()
+    assert result.trace is not None and (tmp_path / "t" / result.trace).exists()
     # The agent's prompt is the issue, and memory and skills are off.
     tools = [t.name for t in client.calls[0][1] or []]
     assert "remember" not in tools and "load_skill" not in tools

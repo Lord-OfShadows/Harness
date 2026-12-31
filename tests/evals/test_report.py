@@ -79,10 +79,13 @@ def test_format_comparison_lines_up_runs() -> None:
     a = run_of("baseline", [result("t1", True, 3), result("t2", False, 9)])
     b = run_of("plan", [result("t1", True, 5)])
     lines = format_comparison([a, b]).splitlines()
-    assert lines[0].split() == ["task", "baseline", "(gemini:m)", "plan", "(gemini:m)"]
+    assert lines[0].split() == ["task", "bugfix/baseline", "bugfix/plan"]
     assert lines[1].split() == ["t1", "PASS", "(3)", "PASS", "(5)"]
     assert lines[2].split() == ["t2", "fail", "(9)", "-"]
     assert lines[4].split()[:4] == ["pass", "rate", "50%", "(1/2)"]
+    assert lines[-1].split() == ["model", "gemini:m"]
+    other = run_of("x", [result("t1", True)]).model_copy(update={"model": "ollama:q"})
+    assert "(ollama:q)" in format_comparison([a, other]).splitlines()[0]
 
 
 def reply(text: str | None, *calls: ToolCall) -> ModelResponse:

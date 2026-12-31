@@ -44,7 +44,11 @@ def format_summary(run: EvalRun) -> str:
 
 def format_comparison(runs: Sequence[EvalRun]) -> str:
     """A table: one row per task, one column per run, then the summaries."""
-    names = [f"{run.label} ({run.model})" for run in runs]
+    models = {run.model for run in runs}
+    names = [
+        f"{run.task_set}/{run.label}" + ("" if len(models) == 1 else f" ({run.model})")
+        for run in runs
+    ]
     ids: list[str] = []
     for run in runs:
         ids += [r.id for r in run.results if r.id not in ids]
@@ -72,4 +76,6 @@ def format_comparison(runs: Sequence[EvalRun]) -> str:
     ]
     for title, value in rows:
         lines.append(f"{title:<{width}}  " + "  ".join(f"{value(r):<{col}}" for r in runs))
+    if len(models) == 1:
+        lines.append(f"{'model':<{width}}  {next(iter(models))}")
     return "\n".join(line.rstrip() for line in lines)

@@ -65,6 +65,7 @@ class TaskResult(BaseModel):
     output_tokens: int = 0
     seconds: float = 0.0
     trace: str | None = None
+    """The trace's file name in the trace folder (not a full path, so results can be shared)."""
 
 
 class EvalSummary(BaseModel):
@@ -206,7 +207,7 @@ async def run_one(
         input_tokens=(usage.input_tokens or 0) if usage else 0,
         output_tokens=(usage.output_tokens or 0) if usage else 0,
         seconds=seconds,
-        trace=str(trace.path) if trace is not None and trace.path is not None else None,
+        trace=trace.path.name if trace is not None and trace.path is not None else None,
     )
 
 
