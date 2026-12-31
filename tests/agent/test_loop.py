@@ -363,3 +363,18 @@ async def test_consumer_can_stop_early() -> None:
     await stream.aclose()
     assert kinds(events) == ["step_started", "model_text"]
     assert setup.look.runs == []
+
+
+# --- context management ---------------------------------------------------------------
+
+
+async def test_context_manager_clips_outputs_in_history_but_not_in_events() -> None:
+    from harness.context.manager import ContextManager
+
+    setup = Setup(reply(None, call("look", "x" * 5000)), reply("done"))
+    setup.core.context = ContextManager(max_output_chars=500)
+    events = await setup.run()
+    (result,) = finished(events)
+    assert len(result.result.output) > 5000
+    seen = setup.client.calls[1][0][-1].content or ""
+    assert len(seen) < 600 and "characters cut to save context" in seen

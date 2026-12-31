@@ -17,6 +17,7 @@ from harness.agent.events import (
     ToolFinished,
     ToolOutcome,
 )
+from harness.context.manager import ContextManager
 from harness.errors import ModelError
 from harness.models.base import ModelClient
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
@@ -56,6 +57,7 @@ class AgentCore:
         max_steps: int = DEFAULT_MAX_STEPS,
         max_errors_in_a_row: int = DEFAULT_MAX_ERRORS_IN_A_ROW,
         system_prompt: str = SYSTEM_PROMPT,
+        context: ContextManager | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"max_steps must be at least 1, got {max_steps}")
@@ -68,6 +70,7 @@ class AgentCore:
         self.max_steps = max_steps
         self.max_errors_in_a_row = max_errors_in_a_row
         self.system_prompt = system_prompt
+        self.context = context
 
     async def run_loop(self, task: str) -> AsyncGenerator[Event, None]:
         """Run the agent on ``task`` and yield its events.
@@ -78,6 +81,8 @@ class AgentCore:
             - Every ``ToolCallRequested`` gets exactly one ``ToolFinished``.
             - All results of one reply are in the history before the next model call.
             - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
+            - With a ``context`` manager, long tool outputs are clipped in the history
+              (not in the events).
         """
         run_id = uuid.uuid4().hex
         history = [
@@ -120,7 +125,7 @@ class AgentCore:
                 async for event in self._settle(call, run_id, step):
                     yield event
                     if isinstance(event, ToolFinished):
-                        history.append(Message.from_tool_result(event.result))
+                        history.append(Message.from_tool_result(self._for_history(event.result)))
                         errors_in_a_row = errors_in_a_row + 1 if event.result.is_error else 0
 
             if errors_in_a_row >= self.max_errors_in_a_row:
@@ -166,6 +171,10 @@ class AgentCore:
             else:
                 result, outcome = await self._run(call)
         yield ToolFinished(run_id=run_id, step=step, result=result, outcome=outcome)
+
+    def _for_history(self, result: ToolResult) -> ToolResult:
+        """What the model sees of a result; ``ToolFinished`` (and so the trace) keeps it all."""
+        return self.context.clip(result) if self.context is not None else result
 
     async def _run(self, call: ToolCall) -> tuple[ToolResult, ToolOutcome]:
         result = await self.registry.execute(call)
