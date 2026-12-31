@@ -38,6 +38,7 @@ packages = ["src/harness", "servers/code_search"]
 line-length = 100
 target-version = "py312"
 src = ["src", "servers", "tests"]
+extend-exclude = ["evals/repos"]  # eval fixture repos: separate projects, sample data
 
 [tool.ruff.lint]
 select = [
