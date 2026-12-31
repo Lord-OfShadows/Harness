@@ -432,3 +432,44 @@ async def test_failed_compaction_ends_the_run_with_error() -> None:
     events = await setup.run()
     end = last(events)
     assert isinstance(end, Error) and end.error_type == "QuotaExhaustedError"
+
+
+# --- patterns -------------------------------------------------------------------------
+
+
+async def test_planner_runs_first_and_its_plan_joins_the_task() -> None:
+    from harness.agent.events import PlanCreated
+    from harness.patterns.plan import PLAN_HEADER, Planner
+
+    setup = Setup(reply("1. look\n2. answer"), reply("done"))
+    setup.core.planner = Planner()
+    events = await setup.run("find it")
+    assert kinds(events)[:2] == ["plan_created", "step_started"]
+    plan = events[0]
+    assert isinstance(plan, PlanCreated) and plan.text == "1. look\n2. answer"
+    assert setup.client.calls[0][1] is None  # no tools while planning
+    task = setup.client.calls[1][0][1].content
+    assert task == f"find it\n\n{PLAN_HEADER}\n1. look\n2. answer"
+    end = last(events)
+    assert isinstance(end, Done) and end.steps == 1 and end.usage == USAGE + USAGE
+
+
+async def test_empty_plan_is_skipped() -> None:
+    from harness.patterns.plan import Planner
+
+    setup = Setup(reply(None), reply("done"))
+    setup.core.planner = Planner()
+    events = await setup.run("find it")
+    assert kinds(events)[0] == "step_started"
+    assert setup.client.calls[1][0][1].content == "find it"
+
+
+async def test_failed_plan_ends_the_run_with_error_at_step_zero() -> None:
+    from harness.patterns.plan import Planner
+
+    setup = Setup(QuotaExhaustedError("out"))
+    setup.core.planner = Planner()
+    events = await setup.run()
+    assert kinds(events) == ["error"]
+    end = last(events)
+    assert isinstance(end, Error) and end.steps == 0

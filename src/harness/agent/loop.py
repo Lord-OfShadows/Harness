@@ -12,6 +12,7 @@ from harness.agent.events import (
     Event,
     ModelText,
     PermissionRequired,
+    PlanCreated,
     RunStopReason,
     StepStarted,
     ToolCallRequested,
@@ -22,6 +23,7 @@ from harness.context.budget import estimate_history
 from harness.context.manager import ContextManager
 from harness.errors import ModelError
 from harness.models.base import ModelClient
+from harness.patterns.plan import Planner, with_plan
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
 from harness.types import Message, ToolCall, ToolResult, Usage
@@ -60,6 +62,7 @@ class AgentCore:
         max_errors_in_a_row: int = DEFAULT_MAX_ERRORS_IN_A_ROW,
         system_prompt: str = SYSTEM_PROMPT,
         context: ContextManager | None = None,
+        planner: Planner | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"max_steps must be at least 1, got {max_steps}")
@@ -73,6 +76,7 @@ class AgentCore:
         self.max_errors_in_a_row = max_errors_in_a_row
         self.system_prompt = system_prompt
         self.context = context
+        self.planner = planner
 
     async def run_loop(self, task: str) -> AsyncGenerator[Event, None]:
         """Run the agent on ``task`` and yield its events.
@@ -83,19 +87,31 @@ class AgentCore:
             - Every ``ToolCallRequested`` gets exactly one ``ToolFinished``.
             - All results of one reply are in the history before the next model call.
             - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
+            - With a ``planner``, one call before step 1 writes a plan (``PlanCreated``),
+              which is appended to the task.
             - With a ``context`` manager, long tool outputs are clipped in the history
               (not in the events), and old outputs are trimmed when the history is over
               its budget; if that isn't enough, older turns are summarised
               (``ContextCompacted``).
         """
         run_id = uuid.uuid4().hex
+        specs = self.registry.specs()
+        total = Usage()
+        errors_in_a_row = 0
+        if self.planner is not None:
+            try:
+                plan = await self.planner.plan(self.client, self.system_prompt, task, specs)
+            except ModelError as exc:
+                yield _error(run_id, exc, 0, total)
+                return
+            total = total + plan.usage
+            if plan.text:
+                yield PlanCreated(run_id=run_id, text=plan.text, usage=plan.usage)
+                task = with_plan(task, plan.text)
         history = [
             Message(role="system", content=self.system_prompt),
             Message(role="user", content=task),
         ]
-        specs = self.registry.specs()
-        total = Usage()
-        errors_in_a_row = 0
 
         for step in range(1, self.max_steps + 1):
             yield StepStarted(run_id=run_id, step=step)
@@ -118,13 +134,7 @@ class AgentCore:
                             )
                 response = await self.client.generate(history, specs)
             except ModelError as exc:
-                yield Error(
-                    run_id=run_id,
-                    message=str(exc),
-                    error_type=type(exc).__name__,
-                    steps=step,
-                    usage=total,
-                )
+                yield _error(run_id, exc, step, total)
                 return
             total = total + response.usage
             history.append(response.message)
@@ -203,3 +213,9 @@ class AgentCore:
 
 def _refusal(call: ToolCall, message: str) -> ToolResult:
     return ToolResult(call_id=call.id, name=call.name, output=message, is_error=True)
+
+
+def _error(run_id: str, exc: ModelError, steps: int, usage: Usage) -> Error:
+    return Error(
+        run_id=run_id, message=str(exc), error_type=type(exc).__name__, steps=steps, usage=usage
+    )

@@ -20,6 +20,7 @@ from harness.agent.events import (
     Event,
     ModelText,
     PermissionRequired,
+    PlanCreated,
     RunStopReason,
     StepStarted,
     ToolCallRequested,
@@ -241,6 +242,10 @@ def _finished(outcome: ToolOutcome, output: str, is_error: bool = False) -> Tool
                 usage=Usage(),
             ),
             "~  context compacted: 12 message(s) summarised (about 52,300 -> 9,800 tokens)\n",
+        ),
+        (
+            PlanCreated(run_id=RUN, text="1. read\n2. fix"),
+            "-- plan --\n1. read\n2. fix\n",
         ),
     ],
 )

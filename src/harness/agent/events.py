@@ -28,6 +28,14 @@ class RunStopReason(StrEnum):
     TOO_MANY_ERRORS = "too_many_errors"
 
 
+class PlanCreated(_EventBase):
+    """The plan written before step 1 (D-69)."""
+
+    type: Literal["plan_created"] = "plan_created"
+    text: str
+    usage: Usage = Field(default_factory=Usage)
+
+
 class StepStarted(_EventBase):
     type: Literal["step_started"] = "step_started"
     step: int = Field(ge=1)
@@ -93,7 +101,8 @@ class Error(_EventBase):
 
 
 Event = Annotated[
-    StepStarted
+    PlanCreated
+    | StepStarted
     | ModelText
     | ToolCallRequested
     | PermissionRequired

@@ -12,7 +12,7 @@ import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Any, TextIO, assert_never
+from typing import TYPE_CHECKING, Any, TextIO, assert_never
 
 from harness.agent.events import (
     ContextCompacted,
@@ -21,6 +21,7 @@ from harness.agent.events import (
     Event,
     ModelText,
     PermissionRequired,
+    PlanCreated,
     RunStopReason,
     StepStarted,
     ToolCallRequested,
@@ -43,6 +44,7 @@ from harness.memory.skills import (
     skill_dirs,
 )
 from harness.models.base import ModelClient
+from harness.patterns.plan import Planner
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
 from harness.tools.builtin.list_dir import ListDirTool
@@ -63,6 +65,9 @@ from harness.tracing.trace import (
     read_trace,
 )
 from harness.types import Message, ModelResponse, StopReason, ToolCall, Usage
+
+if TYPE_CHECKING:
+    from harness.agent.loop import AgentCore
 
 log = logging.getLogger(__name__)
 
@@ -229,6 +234,8 @@ def render_event(event: Event, out: TextIO = sys.stdout, *, full: bool = False) 
     With ``full``, a tool's whole output follows its result line, indented.
     """
     match event:
+        case PlanCreated():
+            line = f"-- plan --\n{event.text}"
         case StepStarted():
             line = f"-- step {event.step} --"
         case ModelText():
@@ -325,6 +332,7 @@ async def run_task(
     skills_dir: Path | None = None,
     skill_names: Sequence[str] = (),
     context: ContextManager | None = None,
+    plan: bool = False,
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
@@ -334,6 +342,7 @@ async def run_task(
     With ``memory_dir``, the repo's notes are in the prompt and ``remember`` is available.
     Skills come from the repo and ``skills_dir``; ``skill_names`` are preloaded.
     ``context`` keeps the history within its budget (none: the history is never shortened).
+    With ``plan``, the model writes a plan before the first step (D-69).
     Returns ``False`` if the run ended with ``Error``.
 
     Raises:
@@ -347,18 +356,18 @@ async def run_task(
         mcp_tools = await _connect_mcp(mcp_servers, stack, stream)
         for tool in mcp_tools:
             registry.register(tool)
-        return await _run_and_render(
-            task,
-            client,
-            root,
-            registry,
-            build_policy(allowed_mcp_tools(mcp_tools, mcp_servers)),
-            approver if approver is not None else StdinApprover(),
-            system_prompt,
-            context,
-            trace_dir,
-            stream,
+        from harness.agent.loop import AgentCore
+
+        core = AgentCore(
+            client=client,
+            registry=registry,
+            policy=build_policy(allowed_mcp_tools(mcp_tools, mcp_servers)),
+            approver=approver if approver is not None else StdinApprover(),
+            system_prompt=system_prompt,
+            context=context,
+            planner=Planner() if plan else None,
         )
+        return await _run_and_render(task, client, root, core, trace_dir, stream)
 
 
 def _add_memory(
@@ -414,24 +423,10 @@ async def _run_and_render(
     task: str,
     client: ModelClient,
     root: Path,
-    registry: ToolRegistry,
-    policy: PermissionPolicy,
-    approver: Approver,
-    system_prompt: str,
-    context: ContextManager | None,
+    core: AgentCore,
     trace_dir: Path | None,
     stream: TextIO,
 ) -> bool:
-    from harness.agent.loop import AgentCore
-
-    core = AgentCore(
-        client=client,
-        registry=registry,
-        policy=policy,
-        approver=approver,
-        system_prompt=system_prompt,
-        context=context,
-    )
     trace = None
     if trace_dir is not None:
         header = TraceHeader(task=task, model=client.name, repo=str(root.resolve()))
@@ -576,6 +571,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="put this skill's instructions in the prompt (repeatable)",
     )
     run.add_argument(
+        "--plan", action="store_true", help="have the model write a plan before it starts"
+    )
+    run.add_argument(
         "--no-memory", action="store_true", help="don't read or save notes for this repo"
     )
 
@@ -653,6 +651,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     skills_dir=USER_SKILLS_DIR,
                     skill_names=args.skill,
                     context=ContextManager(budget_tokens=settings.context_tokens),
+                    plan=args.plan,
                 )
             )
             if not finished:

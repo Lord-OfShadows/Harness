@@ -126,3 +126,10 @@ def test_run_parses_skill_and_memory_flags() -> None:
     args = _build_parser().parse_args(["run", "t", "--skill", "a", "--skill", "b", "--no-memory"])
     assert (args.skill, args.no_memory) == (["a", "b"], True)
     assert _build_parser().parse_args(["run", "t"]).skill == []
+
+
+async def test_run_task_with_plan_prints_the_plan(repo: Path) -> None:
+    client = ClosingFake([reply("1. answer"), reply("done")])
+    out = io.StringIO()
+    assert await run_task("t", client, repo, approver=AutoApprover(True), plan=True, out=out)
+    assert out.getvalue().startswith("-- plan --\n1. answer\n-- step 1 --")

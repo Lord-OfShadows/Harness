@@ -13,6 +13,7 @@ from harness.agent.events import (
     Event,
     ModelText,
     PermissionRequired,
+    PlanCreated,
     RunStopReason,
     StepStarted,
     ToolCallRequested,
@@ -22,6 +23,7 @@ from harness.agent.events import (
 from harness.types import ToolResult, Usage
 
 ALL_EVENT_CLASSES: set[type[BaseModel]] = {
+    PlanCreated,
     StepStarted,
     ModelText,
     ToolCallRequested,
@@ -36,6 +38,7 @@ AT = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 USAGE = Usage(input_tokens=10, output_tokens=5)
 
 ONE_OF_EACH = [
+    PlanCreated(run_id="r1", at=AT, text="1. read\n2. fix", usage=USAGE),
     StepStarted(run_id="r1", at=AT, step=1),
     ModelText(run_id="r1", at=AT, step=1, text="Reading the file.", usage=USAGE),
     ToolCallRequested(
