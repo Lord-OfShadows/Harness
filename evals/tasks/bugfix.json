@@ -1,0 +1,186 @@
+{
+  "name": "bugfix",
+  "repos": "../repos",
+  "tasks": [
+    {
+      "id": "textkit-slug-digits",
+      "repo": "textkit",
+      "issue": "Numbers disappear from slugs. slugify(\"Top 10 tips for 2026\") returns \"top-tips-for\", but URLs for numbered posts need the numbers.",
+      "bug": [
+        {
+          "path": "textkit/slug.py",
+          "old": "r\"[a-z0-9]+\"",
+          "new": "r\"[a-z]+\""
+        }
+      ]
+    },
+    {
+      "id": "textkit-wrap-exact-width",
+      "repo": "textkit",
+      "issue": "wrap() breaks lines too early: when two words fit the width exactly, they still end up on separate lines.",
+      "bug": [
+        {
+          "path": "textkit/words.py",
+          "old": "len(current) + 1 + len(word) <= width",
+          "new": "len(current) + 1 + len(word) < width"
+        }
+      ]
+    },
+    {
+      "id": "textkit-word-count-whitespace",
+      "repo": "textkit",
+      "issue": "word_count gives wrong numbers for text containing tabs, newlines or double spaces, and a blank string doesn't count as zero words.",
+      "bug": [
+        {
+          "path": "textkit/words.py",
+          "old": "return len(text.split())",
+          "new": "return len(text.split(\" \"))"
+        }
+      ]
+    },
+    {
+      "id": "textkit-truncate-too-long",
+      "repo": "textkit",
+      "issue": "truncate(\"hello world\", 8) returns an 11-character string. The result, ellipsis included, should never be longer than the limit.",
+      "bug": [
+        {
+          "path": "textkit/words.py",
+          "old": "return text[: limit - len(ellipsis)] + ellipsis",
+          "new": "return text[:limit] + ellipsis"
+        }
+      ]
+    },
+    {
+      "id": "textkit-csv-doubled-quotes",
+      "repo": "textkit",
+      "issue": "CSV lines with doubled quotes inside a quoted field are parsed wrongly: '\"say \"\"hi\"\"\",x' should give the fields 'say \"hi\"' and 'x'.",
+      "bug": [
+        {
+          "path": "textkit/csvline.py",
+          "old": "field.append('\"')\n                    i += 1\n",
+          "new": "i += 1\n"
+        }
+      ]
+    },
+    {
+      "id": "ledger-balance-until-day",
+      "repo": "ledger",
+      "issue": "Account.balance(until=some_day) leaves out the transactions made on that day itself. Statements for a day should include that day.",
+      "bug": [
+        {
+          "path": "ledger/account.py",
+          "old": "t.day <= until",
+          "new": "t.day < until"
+        }
+      ]
+    },
+    {
+      "id": "ledger-overdraft-limit",
+      "repo": "ledger",
+      "issue": "Customers with an overdraft limit can't use it: withdrawing 5.00 from an empty account with a 5.00 overdraft limit raises InsufficientFunds.",
+      "bug": [
+        {
+          "path": "ledger/account.py",
+          "old": "< -self.overdraft_limit",
+          "new": "< self.overdraft_limit"
+        }
+      ]
+    },
+    {
+      "id": "ledger-split-bill-extra-cent",
+      "repo": "ledger",
+      "issue": "split_bill(1000, 3) returns [334, 334, 333], which adds up to 10.01 instead of 10.00.",
+      "bug": [
+        {
+          "path": "ledger/money.py",
+          "old": "share + 1 if i < leftover else share",
+          "new": "share + 1 if i <= leftover else share"
+        }
+      ]
+    },
+    {
+      "id": "ledger-monthly-interest",
+      "repo": "ledger",
+      "issue": "Monthly compound interest is far too low: 1000.00 at 12% a year for one year comes out as 1010.00 instead of about 1126.83.",
+      "bug": [
+        {
+          "path": "ledger/money.py",
+          "old": "periods = years * per_year",
+          "new": "periods = years"
+        }
+      ]
+    },
+    {
+      "id": "ledger-months-between-same-day",
+      "repo": "ledger",
+      "issue": "months_between(date(2026, 1, 15), date(2026, 3, 15)) returns 1, but two whole months have passed by then.",
+      "bug": [
+        {
+          "path": "ledger/period.py",
+          "old": "if end.day < start.day:",
+          "new": "if end.day <= start.day:"
+        }
+      ]
+    },
+    {
+      "id": "algos-binary-search-misses",
+      "repo": "algos",
+      "issue": "binary_search can't find some items that are in the list. For example binary_search([4], 4) returns -1.",
+      "bug": [
+        {
+          "path": "algos/search.py",
+          "old": "while lo <= hi:",
+          "new": "while lo < hi:"
+        }
+      ]
+    },
+    {
+      "id": "algos-merge-touching",
+      "repo": "algos",
+      "issue": "merge_intervals keeps touching intervals apart: [(1, 2), (2, 5)] should become [(1, 5)], since the intervals are closed.",
+      "bug": [
+        {
+          "path": "algos/search.py",
+          "old": "if merged and start <= merged[-1][1]:",
+          "new": "if merged and start < merged[-1][1]:"
+        }
+      ]
+    },
+    {
+      "id": "algos-topo-tie-break",
+      "repo": "algos",
+      "issue": "topological_sort is supposed to break ties alphabetically, but topological_sort({'b': ['c'], 'a': ['c'], 'c': []}) returns ['b', 'a', 'c'].",
+      "bug": [
+        {
+          "path": "algos/graph.py",
+          "old": "node = ready.pop(0)",
+          "new": "node = ready.pop()"
+        }
+      ]
+    },
+    {
+      "id": "algos-lru-read-not-use",
+      "repo": "algos",
+      "issue": "LRUCache evicts items that were just read. Reading an item with get() should count as using it, so it isn't the next one evicted.",
+      "bug": [
+        {
+          "path": "algos/cache.py",
+          "old": "            return default\n        self._items.move_to_end(key)\n",
+          "new": "            return default\n"
+        }
+      ]
+    },
+    {
+      "id": "algos-lru-update-not-use",
+      "repo": "algos",
+      "issue": "Updating an existing key with put() doesn't refresh it in LRUCache: the updated item is evicted first, as if it hadn't been touched.",
+      "bug": [
+        {
+          "path": "algos/cache.py",
+          "old": "        if key in self._items:\n            self._items.move_to_end(key)\n        self._items[key] = value",
+          "new": "        self._items[key] = value"
+        }
+      ]
+    }
+  ]
+}
