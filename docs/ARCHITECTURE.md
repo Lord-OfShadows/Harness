@@ -102,7 +102,7 @@ Each component owns one job and depends only on the components below it. The rul
 ### Context and memory (`harness/context/`, M7; `harness/memory/`, M6)
 
 - **Context management:** keeps each request within a token budget by shortening large tool outputs and compacting older parts of long runs into summaries.
-- **Memory:** a project-notes file the agent reads at the start of a run and updates as it learns. Skills are instruction packs loaded on demand.
+- **Memory:** a project-notes file the agent reads at the start of a run and updates as it learns. Skills are instruction packs loaded on demand. Notes live in `~/.harness/memory/<repo>-<hash>/notes.md`, outside the repo; the agent adds to them with `remember`, and they go into the system prompt with the repo's `AGENTS.md` (D-64). Skills are `SKILL.md` folders in the repo's `.harness/skills/` or `~/.harness/skills/`; the prompt lists their names and descriptions and `load_skill` fetches one (D-65). The prompt is assembled in `memory/prompt.py`; the loop only receives the finished string.
 - Both sit between the agent core and the model layer, shaping the message list before each `generate` call. [ASSUMPTION]
 
 ### Front-ends (`harness/cli.py`, M1+; `harness/api/`, M10)

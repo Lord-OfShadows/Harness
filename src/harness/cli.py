@@ -30,6 +30,16 @@ from harness.errors import ConfigError, HarnessError, ModelError, TraceError
 from harness.mcp.config import DEFAULT_MCP_CONFIG, McpServerConfig, load_mcp_config
 from harness.mcp.connect import connect_servers
 from harness.mcp.tool import McpTool
+from harness.memory.notes import DEFAULT_MEMORY_DIR, NotesStore, RememberTool
+from harness.memory.prompt import build_system_prompt, read_instructions
+from harness.memory.skills import (
+    USER_SKILLS_DIR,
+    LoadSkillTool,
+    SkillError,
+    load_skills,
+    pick_skills,
+    skill_dirs,
+)
 from harness.models.base import ModelClient
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
@@ -266,7 +276,8 @@ class StdinApprover:
         return answer.strip().lower() in {"y", "yes"}
 
 
-READ_ONLY_TOOLS = ("read_file", "list_dir", "grep")
+READ_ONLY_TOOLS = ("read_file", "list_dir", "grep", "load_skill", "remember")
+"""Allowed without asking. ``remember`` writes only to the notes file outside the repo."""
 
 
 def build_registry(root: Path, test_command: TestCommand | None = None) -> ToolRegistry:
@@ -303,18 +314,27 @@ async def run_task(
     approver: Approver | None = None,
     trace_dir: Path | None = None,
     mcp_servers: Sequence[McpServerConfig] = (),
+    memory_dir: Path | None = None,
+    skills_dir: Path | None = None,
+    skill_names: Sequence[str] = (),
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
 
     Events are also written to a trace in ``trace_dir`` unless it is ``None``. Tools of
     ``mcp_servers`` are added to the registry; the servers are stopped afterwards.
+    With ``memory_dir``, the repo's notes are in the prompt and ``remember`` is available.
+    Skills come from the repo and ``skills_dir``; ``skill_names`` are preloaded.
     Returns ``False`` if the run ended with ``Error``.
+
+    Raises:
+        ConfigError: if a name in ``skill_names`` matches no skill.
     """
     stream = out if out is not None else sys.stdout
     async with AsyncExitStack() as stack:
         stack.push_async_callback(client.aclose)
         registry = build_registry(root, test_command)
+        system_prompt = _add_memory(registry, root, memory_dir, skills_dir, skill_names, stream)
         mcp_tools = await _connect_mcp(mcp_servers, stack, stream)
         for tool in mcp_tools:
             registry.register(tool)
@@ -325,9 +345,45 @@ async def run_task(
             registry,
             build_policy(allowed_mcp_tools(mcp_tools, mcp_servers)),
             approver if approver is not None else StdinApprover(),
+            system_prompt,
             trace_dir,
             stream,
         )
+
+
+def _add_memory(
+    registry: ToolRegistry,
+    root: Path,
+    memory_dir: Path | None,
+    skills_dir: Path | None,
+    skill_names: Sequence[str],
+    stream: TextIO,
+) -> str:
+    """Register the memory and skill tools and return the system prompt (D-64, D-65)."""
+    from harness.agent.loop import SYSTEM_PROMPT
+
+    notes: list[str] = []
+    if memory_dir is not None:
+        store = NotesStore.for_repo(root, memory_dir)
+        notes = store.notes()
+        registry.register(RememberTool(store))
+    dirs = skill_dirs(root, skills_dir) if skills_dir is not None else [skill_dirs(root)[0]]
+    skills, warnings = load_skills(dirs)
+    for warning in warnings:
+        print(f"warning: {warning}", file=stream)
+    try:
+        preloaded = pick_skills(skills, skill_names)
+    except SkillError as exc:
+        raise ConfigError(str(exc)) from None
+    if skills:
+        registry.register(LoadSkillTool(skills))
+    return build_system_prompt(
+        SYSTEM_PROMPT,
+        instructions=read_instructions(root),
+        notes=notes,
+        skills=skills,
+        preloaded=preloaded,
+    )
 
 
 async def _connect_mcp(
@@ -351,12 +407,19 @@ async def _run_and_render(
     registry: ToolRegistry,
     policy: PermissionPolicy,
     approver: Approver,
+    system_prompt: str,
     trace_dir: Path | None,
     stream: TextIO,
 ) -> bool:
     from harness.agent.loop import AgentCore
 
-    core = AgentCore(client=client, registry=registry, policy=policy, approver=approver)
+    core = AgentCore(
+        client=client,
+        registry=registry,
+        policy=policy,
+        approver=approver,
+        system_prompt=system_prompt,
+    )
     trace = None
     if trace_dir is not None:
         header = TraceHeader(task=task, model=client.name, repo=str(root.resolve()))
@@ -393,6 +456,35 @@ async def list_mcp_tools(servers: Sequence[McpServerConfig], out: TextIO | None 
     for tool in tools:
         print(f"{tool.name}: {_shorten(tool.description, MAX_PREVIEW_CHARS)}", file=stream)
     return not failed
+
+
+def show_notes(
+    root: Path, memory_dir: Path, *, clear: bool = False, out: TextIO | None = None
+) -> None:
+    """Print the repository's saved notes, or delete them with ``clear``."""
+    stream = out if out is not None else sys.stdout
+    store = NotesStore.for_repo(root, memory_dir)
+    if clear:
+        store.clear()
+        print(f"deleted the notes for {root.resolve()}", file=stream)
+        return
+    notes = store.notes()
+    if not notes:
+        print(f"no notes for {root.resolve()}", file=stream)
+    for note in notes:
+        print(f"- {note}", file=stream)
+
+
+def list_skills(root: Path, skills_dir: Path, out: TextIO | None = None) -> None:
+    """Print every skill the agent would see in ``root``, and any skipped ones."""
+    stream = out if out is not None else sys.stdout
+    skills, warnings = load_skills(skill_dirs(root, skills_dir))
+    if not skills:
+        print("no skills found", file=stream)
+    for skill in skills:
+        print(f"{skill.name}: {skill.description} ({skill.path})", file=stream)
+    for warning in warnings:
+        print(f"warning: {warning}", file=stream)
 
 
 def replay(
@@ -464,6 +556,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"MCP servers to connect to (default: {DEFAULT_MCP_CONFIG}, if it exists)",
     )
 
+    run.add_argument(
+        "--skill",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="put this skill's instructions in the prompt (repeatable)",
+    )
+    run.add_argument(
+        "--no-memory", action="store_true", help="don't read or save notes for this repo"
+    )
+
+    notes = sub.add_parser("notes", help="show the agent's saved notes for a repository")
+    notes.add_argument("--repo", type=Path, default=Path("."))
+    notes.add_argument("--clear", action="store_true", help="delete them")
+
+    skills = sub.add_parser("skills", help="list the skills available in a repository")
+    skills.add_argument("--repo", type=Path, default=Path("."))
+
     mcp = sub.add_parser("mcp", help="list the tools of the configured MCP servers")
     mcp.add_argument("--mcp-config", type=Path, help=f"default: {DEFAULT_MCP_CONFIG}")
 
@@ -527,6 +637,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     test_command=test_command,
                     trace_dir=trace_dir,
                     mcp_servers=servers,
+                    memory_dir=None if args.no_memory else DEFAULT_MEMORY_DIR,
+                    skills_dir=USER_SKILLS_DIR,
+                    skill_names=args.skill,
                 )
             )
             if not finished:
@@ -534,6 +647,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "mcp":
             if not asyncio.run(list_mcp_tools(_mcp_servers(args.mcp_config))):
                 return EXIT_ERROR
+        elif args.command == "notes":
+            show_notes(args.repo, DEFAULT_MEMORY_DIR, clear=args.clear)
+        elif args.command == "skills":
+            list_skills(args.repo, USER_SKILLS_DIR)
         elif args.command == "replay":
             replay(args.trace, args.trace_dir, full=args.full)
     except ConfigError as exc:
