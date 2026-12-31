@@ -31,6 +31,7 @@ from harness.agent.events import (
 from harness.config import Settings, load_settings
 from harness.context.manager import ContextManager
 from harness.errors import ConfigError, HarnessError, ModelError, TraceError
+from harness.evals.runner import EvalOptions
 from harness.mcp.config import DEFAULT_MCP_CONFIG, McpServerConfig, load_mcp_config
 from harness.mcp.connect import connect_servers
 from harness.mcp.tool import McpTool
@@ -509,6 +510,85 @@ async def list_mcp_tools(servers: Sequence[McpServerConfig], out: TextIO | None 
     return not failed
 
 
+DEFAULT_EVAL_TASKS = Path("evals") / "tasks" / "bugfix.json"
+DEFAULT_RESULTS_DIR = Path("evals") / "results"
+
+
+async def run_evals(
+    tasks_file: Path,
+    client: ModelClient,
+    options: EvalOptions,
+    *,
+    task_ids: Sequence[str] = (),
+    label: str | None = None,
+    results_dir: Path | None = DEFAULT_RESULTS_DIR,
+    trace_dir: Path | None = None,
+    keep_workspaces: Path | None = None,
+    out: TextIO | None = None,
+) -> bool:
+    """Run eval tasks, print a line per task and a summary, and close ``client``.
+
+    Returns ``False`` if the run stopped early (e.g. the daily quota ran out).
+
+    Raises:
+        ConfigError: if the task file is invalid or a task id is unknown.
+    """
+    from datetime import UTC, datetime
+
+    from harness.evals.report import format_result, format_summary, options_label, results_filename
+    from harness.evals.runner import run_eval
+    from harness.evals.tasks import load_task_set
+
+    stream = out if out is not None else sys.stdout
+    try:
+        task_set = load_task_set(tasks_file).select(list(task_ids))
+        name = label or options_label(options)
+        path = None
+        if results_dir is not None:
+            path = results_dir / results_filename(datetime.now(UTC), client.name, name)
+        print(
+            f"{task_set.name}: {len(task_set.tasks)} task(s) with {client.name} ({name})",
+            file=stream,
+        )
+        run = await run_eval(
+            task_set,
+            client,
+            options,
+            label=name,
+            results_path=path,
+            trace_dir=trace_dir,
+            on_result=lambda result: print(format_result(result), file=stream, flush=True),
+            keep_workspaces=keep_workspaces,
+        )
+    finally:
+        await client.aclose()
+    print(format_summary(run), file=stream)
+    if path is not None:
+        print(f"results: {path}", file=stream)
+    return run.complete
+
+
+def eval_report(paths: Sequence[Path], out: TextIO | None = None) -> None:
+    """Print saved eval runs side by side.
+
+    Raises:
+        ConfigError: if a file can't be read as an eval run.
+    """
+    from pydantic import ValidationError
+
+    from harness.evals.report import format_comparison
+    from harness.evals.runner import load_run
+
+    stream = out if out is not None else sys.stdout
+    runs = []
+    for path in paths:
+        try:
+            runs.append(load_run(path))
+        except (OSError, ValueError, ValidationError) as exc:
+            raise ConfigError(f"can't read eval results {path}: {exc}") from None
+    print(format_comparison(runs), file=stream)
+
+
 def show_notes(
     root: Path, memory_dir: Path, *, clear: bool = False, out: TextIO | None = None
 ) -> None:
@@ -632,6 +712,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-memory", action="store_true", help="don't read or save notes for this repo"
     )
 
+    ev = sub.add_parser("eval", help="run the agent on the bug-fix eval tasks and grade it")
+    ev.add_argument(
+        "tasks", nargs="?", type=Path, default=DEFAULT_EVAL_TASKS, help="task file (JSON)"
+    )
+    ev.add_argument("--task", action="append", default=[], metavar="ID", help="only this task")
+    ev.add_argument("--plan", action="store_true", help="plan before each task")
+    ev.add_argument("--check", action="store_true", help="self-check with the tests")
+    ev.add_argument("--label", help="name for this run (default: from the options)")
+    ev.add_argument("--max-steps", type=int, default=20)
+    ev.add_argument("--timeout", type=float, default=600.0, help="seconds per task")
+    ev.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
+    ev.add_argument("--keep", type=Path, metavar="DIR", help="keep the task workspaces here")
+    ev.add_argument("--no-trace", action="store_true", help="don't save traces")
+    ev.add_argument("--provider", choices=["gemini", "ollama"])
+
+    report = sub.add_parser("eval-report", help="compare saved eval runs")
+    report.add_argument("results", nargs="+", type=Path, help="results files")
+
     notes = sub.add_parser("notes", help="show the agent's saved notes for a repository")
     notes.add_argument("--repo", type=Path, default=Path("."))
     notes.add_argument("--clear", action="store_true", help="delete them")
@@ -720,6 +818,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "mcp":
             if not asyncio.run(list_mcp_tools(_mcp_servers(args.mcp_config))):
                 return EXIT_ERROR
+        elif args.command == "eval":
+            settings = load_settings(provider=args.provider)
+            try:
+                options = EvalOptions(
+                    plan=args.plan,
+                    check=args.check,
+                    max_steps=args.max_steps,
+                    context_tokens=settings.context_tokens,
+                    timeout=args.timeout,
+                )
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from None
+            client = build_client(settings)
+            complete = asyncio.run(
+                run_evals(
+                    args.tasks,
+                    client,
+                    options,
+                    task_ids=args.task,
+                    label=args.label,
+                    results_dir=args.results_dir,
+                    trace_dir=None if args.no_trace else DEFAULT_TRACE_DIR,
+                    keep_workspaces=args.keep,
+                )
+            )
+            if not complete:
+                return EXIT_ERROR
+        elif args.command == "eval-report":
+            eval_report(args.results)
         elif args.command == "notes":
             show_notes(args.repo, DEFAULT_MEMORY_DIR, clear=args.clear)
         elif args.command == "skills":
