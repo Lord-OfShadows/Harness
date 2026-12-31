@@ -20,6 +20,8 @@ DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 DEFAULT_GEMINI_RPM = 10
 DEFAULT_GEMINI_TPM = 250_000
 DEFAULT_GEMINI_RPD = 250
+DEFAULT_CONTEXT_TOKENS = 50_000
+"""Estimated tokens of history before old tool outputs are trimmed (D-67)."""
 
 
 class Settings(BaseModel):
@@ -35,6 +37,7 @@ class Settings(BaseModel):
     gemini_rpd: int = DEFAULT_GEMINI_RPD
     ollama_host: str = DEFAULT_OLLAMA_HOST
     ollama_model: str | None = None
+    context_tokens: int = DEFAULT_CONTEXT_TOKENS
 
 
 def _get(name: str) -> str | None:
@@ -75,7 +78,13 @@ def load_settings(env_file: Path | None = None, *, provider: str | None = None) 
         gemini_rpd=_get_positive_int("GEMINI_RPD", DEFAULT_GEMINI_RPD),
         ollama_host=_get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST,
         ollama_model=_get("OLLAMA_MODEL"),
+        context_tokens=_get_positive_int("HARNESS_CONTEXT_TOKENS", DEFAULT_CONTEXT_TOKENS),
     )
+
+    if settings.context_tokens < 1_000:
+        raise ConfigError(
+            f"HARNESS_CONTEXT_TOKENS must be at least 1000, got {settings.context_tokens}"
+        )
 
     missing: list[str] = []
     if settings.provider == "gemini":

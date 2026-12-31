@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import DEFAULT_GEMINI_RPD, load_settings
+from harness.config import DEFAULT_CONTEXT_TOKENS, DEFAULT_GEMINI_RPD, load_settings
 from harness.errors import ConfigError
 
 
@@ -50,3 +50,16 @@ def test_unknown_provider_is_config_error(no_env_file: Path) -> None:
 def test_ollama_needs_model(no_env_file: Path) -> None:
     with pytest.raises(ConfigError, match="OLLAMA_MODEL"):
         load_settings(no_env_file, provider="ollama")
+
+
+def test_context_tokens_default_override_and_minimum(
+    monkeypatch: pytest.MonkeyPatch, no_env_file: Path
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_MODEL", "m")
+    assert load_settings(no_env_file).context_tokens == DEFAULT_CONTEXT_TOKENS
+    monkeypatch.setenv("HARNESS_CONTEXT_TOKENS", "8000")
+    assert load_settings(no_env_file).context_tokens == 8000
+    monkeypatch.setenv("HARNESS_CONTEXT_TOKENS", "999")
+    with pytest.raises(ConfigError, match="at least 1000"):
+        load_settings(no_env_file)

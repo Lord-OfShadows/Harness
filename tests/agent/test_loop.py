@@ -378,3 +378,21 @@ async def test_context_manager_clips_outputs_in_history_but_not_in_events() -> N
     assert len(result.result.output) > 5000
     seen = setup.client.calls[1][0][-1].content or ""
     assert len(seen) < 600 and "characters cut to save context" in seen
+
+
+async def test_context_manager_trims_old_outputs_before_each_call() -> None:
+    from harness.context.manager import TRIMMED_PREFIX, ContextManager
+
+    big = "y" * 8_000
+    setup = Setup(
+        reply(None, call("look", big, "a")),
+        reply(None, call("look", big, "b")),
+        reply(None, call("look", big, "c")),
+        reply("done"),
+    )
+    setup.core.context = ContextManager(budget_tokens=3_000, keep_recent_turns=1)
+    await setup.run()
+    last_request = setup.client.calls[-1][0]
+    tool_contents = [m.content or "" for m in last_request if m.role == "tool"]
+    assert tool_contents[0].startswith(TRIMMED_PREFIX)
+    assert tool_contents[-1] == "out:" + big

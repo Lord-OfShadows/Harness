@@ -26,6 +26,7 @@ from harness.agent.events import (
     ToolFinished,
 )
 from harness.config import Settings, load_settings
+from harness.context.manager import ContextManager
 from harness.errors import ConfigError, HarnessError, ModelError, TraceError
 from harness.mcp.config import DEFAULT_MCP_CONFIG, McpServerConfig, load_mcp_config
 from harness.mcp.connect import connect_servers
@@ -317,6 +318,7 @@ async def run_task(
     memory_dir: Path | None = None,
     skills_dir: Path | None = None,
     skill_names: Sequence[str] = (),
+    context: ContextManager | None = None,
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
@@ -325,6 +327,7 @@ async def run_task(
     ``mcp_servers`` are added to the registry; the servers are stopped afterwards.
     With ``memory_dir``, the repo's notes are in the prompt and ``remember`` is available.
     Skills come from the repo and ``skills_dir``; ``skill_names`` are preloaded.
+    ``context`` keeps the history within its budget (none: the history is never shortened).
     Returns ``False`` if the run ended with ``Error``.
 
     Raises:
@@ -346,6 +349,7 @@ async def run_task(
             build_policy(allowed_mcp_tools(mcp_tools, mcp_servers)),
             approver if approver is not None else StdinApprover(),
             system_prompt,
+            context,
             trace_dir,
             stream,
         )
@@ -408,6 +412,7 @@ async def _run_and_render(
     policy: PermissionPolicy,
     approver: Approver,
     system_prompt: str,
+    context: ContextManager | None,
     trace_dir: Path | None,
     stream: TextIO,
 ) -> bool:
@@ -419,6 +424,7 @@ async def _run_and_render(
         policy=policy,
         approver=approver,
         system_prompt=system_prompt,
+        context=context,
     )
     trace = None
     if trace_dir is not None:
@@ -640,6 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     memory_dir=None if args.no_memory else DEFAULT_MEMORY_DIR,
                     skills_dir=USER_SKILLS_DIR,
                     skill_names=args.skill,
+                    context=ContextManager(budget_tokens=settings.context_tokens),
                 )
             )
             if not finished:

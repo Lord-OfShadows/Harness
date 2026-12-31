@@ -82,7 +82,8 @@ class AgentCore:
             - All results of one reply are in the history before the next model call.
             - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
             - With a ``context`` manager, long tool outputs are clipped in the history
-              (not in the events).
+              (not in the events), and old outputs are trimmed when the history is over
+              its budget.
         """
         run_id = uuid.uuid4().hex
         history = [
@@ -95,6 +96,8 @@ class AgentCore:
 
         for step in range(1, self.max_steps + 1):
             yield StepStarted(run_id=run_id, step=step)
+            if self.context is not None:
+                history = self.context.trim(history)
             try:
                 response = await self.client.generate(history, specs)
             except ModelError as exc:
