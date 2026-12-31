@@ -26,6 +26,7 @@ class RunStopReason(StrEnum):
     FINISHED = "finished"
     MAX_STEPS = "max_steps"
     TOO_MANY_ERRORS = "too_many_errors"
+    CHECK_FAILED = "check_failed"
 
 
 class PlanCreated(_EventBase):
@@ -82,6 +83,18 @@ class ContextCompacted(_EventBase):
     usage: Usage
 
 
+class CheckFinished(_EventBase):
+    """A self-check ran after the model's final answer (D-70)."""
+
+    type: Literal["check_finished"] = "check_finished"
+    step: int = Field(ge=1)
+    check: str
+    attempt: int = Field(ge=1)
+    passed: bool
+    report: str
+    usage: Usage = Field(default_factory=Usage)
+
+
 class Done(_EventBase):
     type: Literal["done"] = "done"
     reason: RunStopReason
@@ -108,6 +121,7 @@ Event = Annotated[
     | PermissionRequired
     | ToolFinished
     | ContextCompacted
+    | CheckFinished
     | Done
     | Error,
     Field(discriminator="type"),

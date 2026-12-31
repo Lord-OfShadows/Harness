@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from harness.agent.events import (
+    CheckFinished,
     ContextCompacted,
     Done,
     Error,
@@ -30,6 +31,7 @@ ALL_EVENT_CLASSES: set[type[BaseModel]] = {
     PermissionRequired,
     ToolFinished,
     ContextCompacted,
+    CheckFinished,
     Done,
     Error,
 }
@@ -61,6 +63,7 @@ ONE_OF_EACH = [
         tokens_after=9_000,
         usage=USAGE,
     ),
+    CheckFinished(run_id="r1", at=AT, step=2, check="tests", attempt=1, passed=True, report="ok"),
     Done(run_id="r1", at=AT, reason=RunStopReason.FINISHED, steps=2, usage=USAGE, final_text="ok"),
     Error(
         run_id="r1", at=AT, message="quota", error_type="QuotaExhaustedError", steps=1, usage=USAGE

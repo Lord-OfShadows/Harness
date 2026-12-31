@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, assert_never
 
 from harness.agent.events import (
+    CheckFinished,
     ContextCompacted,
     Done,
     Error,
@@ -44,6 +45,7 @@ from harness.memory.skills import (
     skill_dirs,
 )
 from harness.models.base import ModelClient
+from harness.patterns.check import Checker, TestsCheck
 from harness.patterns.plan import Planner
 from harness.tools.builtin.edit_file import EditFileTool
 from harness.tools.builtin.grep import GrepTool
@@ -221,10 +223,19 @@ def _format_test_status(status: TestStatus) -> str:
     return line
 
 
+def _format_check(event: CheckFinished) -> str:
+    """``== check tests failed (attempt 1): 1 failed, 3 passed in 0.12s``."""
+    verdict = "passed" if event.passed else "failed"
+    lines = [line.strip() for line in event.report.splitlines() if line.strip()]
+    summary = f": {_shorten(lines[-1], MAX_PREVIEW_CHARS)}" if lines else ""
+    return f"== check {event.check} {verdict} (attempt {event.attempt}){summary}"
+
+
 _STOP_LABELS = {
     RunStopReason.FINISHED: "done",
     RunStopReason.MAX_STEPS: "stopped: step limit reached",
     RunStopReason.TOO_MANY_ERRORS: "stopped: too many tool errors in a row",
+    RunStopReason.CHECK_FAILED: "stopped: the self-check still fails",
 }
 
 
@@ -255,6 +266,8 @@ def render_event(event: Event, out: TextIO = sys.stdout, *, full: bool = False) 
                 f"~  context compacted: {event.removed_messages} message(s) summarised "
                 f"(about {event.tokens_before:,} -> {event.tokens_after:,} tokens)"
             )
+        case CheckFinished():
+            line = _format_check(event)
         case Done():
             line = (
                 f"{_STOP_LABELS[event.reason]} after {event.steps} step(s); "
@@ -333,6 +346,7 @@ async def run_task(
     skill_names: Sequence[str] = (),
     context: ContextManager | None = None,
     plan: bool = False,
+    check: bool = False,
     out: TextIO | None = None,
 ) -> bool:
     """Run the agent on ``task`` in ``root``, print its events, and close ``client``.
@@ -342,11 +356,13 @@ async def run_task(
     With ``memory_dir``, the repo's notes are in the prompt and ``remember`` is available.
     Skills come from the repo and ``skills_dir``; ``skill_names`` are preloaded.
     ``context`` keeps the history within its budget (none: the history is never shortened).
-    With ``plan``, the model writes a plan before the first step (D-69).
-    Returns ``False`` if the run ended with ``Error``.
+    With ``plan``, the model writes a plan before the first step (D-69). With ``check``,
+    the tests run after each final answer and failures go back to the model (D-70).
+    Returns ``False`` if the run ended with ``Error`` or a failing self-check.
 
     Raises:
-        ConfigError: if a name in ``skill_names`` matches no skill.
+        ConfigError: if a name in ``skill_names`` matches no skill, or ``check`` is set
+            but no test command is known.
     """
     stream = out if out is not None else sys.stdout
     async with AsyncExitStack() as stack:
@@ -366,8 +382,16 @@ async def run_task(
             system_prompt=system_prompt,
             context=context,
             planner=Planner() if plan else None,
+            checker=_build_checker(registry) if check else None,
         )
         return await _run_and_render(task, client, root, core, trace_dir, stream)
+
+
+def _build_checker(registry: ToolRegistry) -> Checker:
+    tool = registry.get("run_tests")
+    if not isinstance(tool, RunTestsTool) or tool.command is None:
+        raise ConfigError("--check needs a test command: none was detected; use --test-command")
+    return TestsCheck(registry)
 
 
 def _add_memory(
@@ -437,13 +461,20 @@ async def _run_and_render(
             if trace is not None:
                 trace.write(event)
             render_event(event, stream)
-            ok = not isinstance(event, Error)
+            ok = not _failed(event)
     finally:
         if trace is not None:
             trace.close()
             if trace.path is not None:
                 print(f"trace: {trace.path}", file=stream)
     return ok
+
+
+def _failed(event: Event) -> bool:
+    """Whether ``event`` ends a run as a failure (exit code 1)."""
+    if isinstance(event, Error):
+        return True
+    return isinstance(event, Done) and event.reason is RunStopReason.CHECK_FAILED
 
 
 async def list_mcp_tools(servers: Sequence[McpServerConfig], out: TextIO | None = None) -> bool:
@@ -574,6 +605,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--plan", action="store_true", help="have the model write a plan before it starts"
     )
     run.add_argument(
+        "--check",
+        action="store_true",
+        help="run the tests after the final answer and send failures back to the model",
+    )
+    run.add_argument(
         "--no-memory", action="store_true", help="don't read or save notes for this repo"
     )
 
@@ -652,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     skill_names=args.skill,
                     context=ContextManager(budget_tokens=settings.context_tokens),
                     plan=args.plan,
+                    check=args.check,
                 )
             )
             if not finished:

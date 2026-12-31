@@ -473,3 +473,57 @@ async def test_failed_plan_ends_the_run_with_error_at_step_zero() -> None:
     assert kinds(events) == ["error"]
     end = last(events)
     assert isinstance(end, Error) and end.steps == 0
+
+
+class ScriptedCheck:
+    name = "scripted"
+
+    def __init__(self, *results: bool | Exception) -> None:
+        self.results = list(results)
+        self.seen: list[int] = []
+
+    async def check(self, client: object, history: list[Message]) -> object:
+        from harness.patterns.check import CheckResult
+
+        self.seen.append(len(history))
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return CheckResult(passed=result, report="FAIL: x" if not result else "ok")
+
+
+async def test_failed_check_goes_back_to_the_model_until_it_passes() -> None:
+    from harness.agent.events import CheckFinished
+
+    setup = Setup(reply("done"), reply(None, call("look", "fix")), reply("fixed"))
+    check = ScriptedCheck(False, True)
+    setup.core.checker = check
+    events = await setup.run()
+    checks = [e for e in events if isinstance(e, CheckFinished)]
+    assert [(c.attempt, c.passed, c.step) for c in checks] == [(1, False, 1), (2, True, 3)]
+    feedback = setup.client.calls[1][0][-1]
+    assert feedback.role == "user" and 'Self-check "scripted" failed' in (feedback.content or "")
+    end = last(events)
+    assert isinstance(end, Done) and end.reason is RunStopReason.FINISHED
+    assert end.final_text == "fixed"
+
+
+async def test_check_that_keeps_failing_stops_with_check_failed() -> None:
+    setup = Setup(reply("done"), reply("done"), max_checks=2)
+    setup.core.checker = ScriptedCheck(False, False)
+    events = await setup.run()
+    end = last(events)
+    assert isinstance(end, Done) and end.reason is RunStopReason.CHECK_FAILED
+    assert end.steps == 2
+
+
+async def test_check_model_error_ends_the_run_with_error() -> None:
+    setup = Setup(reply("done"))
+    setup.core.checker = ScriptedCheck(QuotaExhaustedError("out"))
+    end = last(await setup.run())
+    assert isinstance(end, Error) and end.error_type == "QuotaExhaustedError"
+
+
+def test_max_checks_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="max_checks"):
+        Setup(max_checks=0)

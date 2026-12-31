@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from harness.cli import _build_parser, list_skills, run_task, show_notes
 from harness.errors import ConfigError
 from harness.memory.notes import NotesStore
 from harness.models.fake import FakeModelClient
+from harness.tools.builtin.run_tests import TestCommand
 from harness.tools.permissions import AutoApprover
 from harness.types import Message, ModelResponse, StopReason, ToolCall
 
@@ -133,3 +135,33 @@ async def test_run_task_with_plan_prints_the_plan(repo: Path) -> None:
     out = io.StringIO()
     assert await run_task("t", client, repo, approver=AutoApprover(True), plan=True, out=out)
     assert out.getvalue().startswith("-- plan --\n1. answer\n-- step 1 --")
+
+
+async def test_run_task_with_check_needs_a_test_command(repo: Path) -> None:
+    client = ClosingFake([])
+    with pytest.raises(ConfigError, match="--check needs a test command"):
+        await run_task("t", client, repo, check=True, out=io.StringIO())
+    assert client.closed
+
+
+@pytest.mark.parametrize(("exit_code", "ok"), [(0, True), (1, False)])
+async def test_run_task_with_check_runs_the_tests(repo: Path, exit_code: int, ok: bool) -> None:
+    command = TestCommand((sys.executable, "-c", f"import sys; sys.exit({exit_code})"))
+    client = ClosingFake([reply("done"), reply("done again"), reply("done, really")])
+    out = io.StringIO()
+    result = await run_task(
+        "t",
+        client,
+        repo,
+        test_command=command,
+        approver=AutoApprover(False),
+        check=True,
+        out=out,
+    )
+    assert result is ok
+    text = out.getvalue()
+    if ok:
+        assert "== check tests passed (attempt 1)" in text and client.remaining == 2
+    else:
+        assert "== check tests failed (attempt 3)" in text
+        assert "stopped: the self-check still fails" in text

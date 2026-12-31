@@ -14,6 +14,7 @@ from typing import cast
 import pytest
 
 from harness.agent.events import (
+    CheckFinished,
     ContextCompacted,
     Done,
     Error,
@@ -246,6 +247,17 @@ def _finished(outcome: ToolOutcome, output: str, is_error: bool = False) -> Tool
         (
             PlanCreated(run_id=RUN, text="1. read\n2. fix"),
             "-- plan --\n1. read\n2. fix\n",
+        ),
+        (
+            CheckFinished(
+                run_id=RUN,
+                step=3,
+                check="tests",
+                attempt=2,
+                passed=False,
+                report="$ go test\nexit code 1 (failed)\n\nFAIL gfs 0.1s\n",
+            ),
+            "== check tests failed (attempt 2): FAIL gfs 0.1s\n",
         ),
     ],
 )

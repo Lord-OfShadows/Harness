@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 
 from harness.agent.events import (
+    CheckFinished,
     ContextCompacted,
     Done,
     Error,
@@ -23,6 +24,7 @@ from harness.context.budget import estimate_history
 from harness.context.manager import ContextManager
 from harness.errors import ModelError
 from harness.models.base import ModelClient
+from harness.patterns.check import DEFAULT_MAX_CHECKS, Checker, feedback
 from harness.patterns.plan import Planner, with_plan
 from harness.tools.permissions import Approver, PermissionPolicy, Verdict
 from harness.tools.registry import ToolRegistry
@@ -63,11 +65,15 @@ class AgentCore:
         system_prompt: str = SYSTEM_PROMPT,
         context: ContextManager | None = None,
         planner: Planner | None = None,
+        checker: Checker | None = None,
+        max_checks: int = DEFAULT_MAX_CHECKS,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"max_steps must be at least 1, got {max_steps}")
         if max_errors_in_a_row < 1:
             raise ValueError(f"max_errors_in_a_row must be at least 1, got {max_errors_in_a_row}")
+        if max_checks < 1:
+            raise ValueError(f"max_checks must be at least 1, got {max_checks}")
         self.client = client
         self.registry = registry
         self.policy = policy
@@ -77,6 +83,8 @@ class AgentCore:
         self.system_prompt = system_prompt
         self.context = context
         self.planner = planner
+        self.checker = checker
+        self.max_checks = max_checks
 
     async def run_loop(self, task: str) -> AsyncGenerator[Event, None]:
         """Run the agent on ``task`` and yield its events.
@@ -89,6 +97,9 @@ class AgentCore:
             - A ``ModelError`` ends the run with ``Error``; other exceptions propagate.
             - With a ``planner``, one call before step 1 writes a plan (``PlanCreated``),
               which is appended to the task.
+            - With a ``checker``, each final answer is checked (``CheckFinished``); a
+              failure goes back to the model as a user message, up to ``max_checks``
+              checks, after which the run ends with ``CHECK_FAILED``.
             - With a ``context`` manager, long tool outputs are clipped in the history
               (not in the events), and old outputs are trimmed when the history is over
               its budget; if that isn't enough, older turns are summarised
@@ -98,6 +109,7 @@ class AgentCore:
         specs = self.registry.specs()
         total = Usage()
         errors_in_a_row = 0
+        checks = 0
         if self.planner is not None:
             try:
                 plan = await self.planner.plan(self.client, self.system_prompt, task, specs)
@@ -142,9 +154,33 @@ class AgentCore:
                 yield ModelText(run_id=run_id, step=step, text=response.text, usage=response.usage)
 
             if not response.tool_calls:
+                reason = RunStopReason.FINISHED
+                if self.checker is not None:
+                    checks += 1
+                    try:
+                        result = await self.checker.check(self.client, list(history))
+                    except ModelError as exc:
+                        yield _error(run_id, exc, step, total)
+                        return
+                    total = total + result.usage
+                    yield CheckFinished(
+                        run_id=run_id,
+                        step=step,
+                        check=self.checker.name,
+                        attempt=checks,
+                        passed=result.passed,
+                        report=result.report,
+                        usage=result.usage,
+                    )
+                    if not result.passed:
+                        if checks < self.max_checks:
+                            report = feedback(self.checker.name, result.report)
+                            history.append(Message(role="user", content=report))
+                            continue
+                        reason = RunStopReason.CHECK_FAILED
                 yield Done(
                     run_id=run_id,
-                    reason=RunStopReason.FINISHED,
+                    reason=reason,
                     steps=step,
                     usage=total,
                     final_text=response.text,
