@@ -30,3 +30,25 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the API image
+        run: docker build -t harness:ci .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp \
+            -e HARNESS_API_TOKENS=ci-token-0123456789abcdef -e GEMINI_API_KEY=unused harness:ci
+          for i in $(seq 1 30); do
+            curl -fsS localhost:8000/health && break
+            sleep 1
+          done
+          curl -fsS localhost:8000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/runs)" = 401
+          test "$(docker inspect -f '{{.Config.User}}' harness:ci)" = harness
+          docker exec api git --version
+          docker rm -f api

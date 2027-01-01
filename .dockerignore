@@ -1,0 +1,17 @@
+# Only pyproject.toml, uv.lock, README.md, src/ and servers/ are needed.
+.git
+.github
+.venv
+.env
+.env.*
+**/__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+CLAUDE.md
+docs
+evals
+examples
+tests
+Dockerfile
+docker-compose.yml

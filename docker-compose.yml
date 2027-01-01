@@ -1,0 +1,17 @@
+# Local run of the API image, with limits close to a free host's.
+# Put HARNESS_API_TOKENS and GEMINI_API_KEY in .env, then: docker compose up --build
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file: .env
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    mem_limit: 512m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
