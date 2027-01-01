@@ -11,12 +11,13 @@ from harness.mcp.client import McpClient
 from harness.mcp.config import McpServerConfig
 from harness.mcp.tool import McpTool
 from harness.mcp.transport import StdioTransport
-from harness.tools.builtin.run_tests import scrubbed_env
+from harness.safe_env import inherited_env
 
 
 def server_env(config: McpServerConfig, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Our environment without secret-looking variables, plus the config's ``env``."""
-    return {**scrubbed_env(os.environ if base is None else base), **config.env}
+    """A few safe variables of ours (``PATH``, home and temp folders; D-79), plus the
+    config's ``env``: anything else a server needs must be passed on purpose."""
+    return {**inherited_env(os.environ if base is None else base), **config.env}
 
 
 async def connect_servers(

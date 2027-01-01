@@ -66,12 +66,12 @@ Note what the model would see for `fail`: only "Error executing tool fail". The 
 | | Harness | `mcp` SDK |
 |---|---|---|
 | Concurrency | one request at a time, the reply read inline | a background reader task routes replies to waiting requests by id, so many can be in flight |
-| Server environment | our environment minus secret-looking names, plus the config's `env` (a denylist) | only a short list of safe variables (`HOME`, `PATH`, ...) plus the config's `env` (an allowlist) |
+| Server environment | only a short list of safe variables (`HOME`, `PATH`, temp folders, ...) plus the config's `env`; was a denylist until D-79 | the same idea: an allowlist plus the config's `env` |
 | Shutdown | close stdin, wait, then kill the direct child | close stdin, wait, then kill the whole process tree (a job object on Windows) |
 | Server requests (`sampling`, `roots`, `elicitation`) | `ping` is answered; anything else gets `-32601` | handlers can be registered for each |
 | Startup | `initialize` gets a longer timeout (D-49) | no timeout unless the caller sets one |
 
-The two that matter most later: the allowlist is safer (a new secret named, say, `GH_PAT` slips through our denylist), and killing only the direct child leaks processes when the server is a wrapper like `npx` or `uvx`. Both come back in M10, where tools run on a public server.
+The two that mattered most: the allowlist is safer (a new secret named, say, `GH_PAT` slipped through our old denylist), and killing only the direct child leaks processes when the server is a wrapper like `npx` or `uvx`. Both were fixed before M10, where tools run on a public server (D-79, D-80).
 
 ## Trying a real server
 

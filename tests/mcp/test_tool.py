@@ -110,10 +110,12 @@ async def test_dead_server_becomes_error_tool_result_not_crash(tools: dict[str, 
 # --- connect_servers ------------------------------------------------------------------
 
 
-def test_server_env_scrubs_secrets_and_adds_config_env() -> None:
+def test_server_env_passes_only_safe_variables_and_the_config_env() -> None:
     config = McpServerConfig(name="s", command="x", env={"API_TOKEN": "given on purpose"})
-    base = {"PATH": "p", "GEMINI_API_KEY": "secret"}
-    assert server_env(config, base) == {"PATH": "p", "API_TOKEN": "given on purpose"}
+    base = {"PATH": "p", "GEMINI_API_KEY": "secret", "GH_PAT": "also secret", "TEMP": "t"}
+    env = server_env(config, base)
+    assert env["PATH"] == "p" and env["API_TOKEN"] == "given on purpose"
+    assert "GEMINI_API_KEY" not in env and "GH_PAT" not in env
 
 
 async def test_connect_servers_collects_tools_and_skips_broken_ones(
