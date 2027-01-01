@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import shlex
 import sys
 import textwrap
@@ -643,6 +644,17 @@ def replay(
         print("[trace ends early: the run did not finish]", file=stream)
 
 
+def serve_api(host: str, port: int) -> None:
+    """Run the API with uvicorn until interrupted (settings from the environment, D-81)."""
+    try:
+        import uvicorn
+
+        from harness.api.app import app_from_env
+    except ImportError:
+        raise ConfigError("the API needs the api extra: uv sync --extra api") from None
+    uvicorn.run(app_from_env(), host=host, port=port, log_level="info")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="harness", description="A small coding agent.")
     parser.add_argument(
@@ -740,6 +752,15 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="list the tools of the configured MCP servers")
     mcp.add_argument("--mcp-config", type=Path, help=f"default: {DEFAULT_MCP_CONFIG}")
 
+    serve = sub.add_parser("serve", help="run the HTTP API (needs the api extra)")
+    serve.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to listen on every interface")
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("PORT", "8000")),
+        help="default: $PORT or 8000",
+    )
+
     rep = sub.add_parser("replay", help="print a saved run trace")
     rep.add_argument("trace", nargs="?", type=Path, help="trace file (default: the newest)")
     rep.add_argument("--full", action="store_true", help="also print every tool's full output")
@@ -815,6 +836,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if not finished:
                 return EXIT_ERROR
+        elif args.command == "serve":
+            serve_api(args.host, args.port)
         elif args.command == "mcp":
             if not asyncio.run(list_mcp_tools(_mcp_servers(args.mcp_config))):
                 return EXIT_ERROR

@@ -110,7 +110,7 @@ Each component owns one job and depends only on the components below it. The rul
 ### Front-ends (`harness/cli.py`, M1+; `harness/api/`, M10)
 
 - **CLI:** `harness chat` (M1) is a plain chat REPL over a `ModelClient`. `harness run` (M2+) runs the agent on a task, prints its events as they arrive, and asks for approval on stdin.
-- **API:** FastAPI routes `POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (server-sent events) and `/health`, with token auth and per-token rate limits. It works on public repositories only, in a scratch directory per run.
+- **API:** `harness serve` runs a FastAPI app (`harness/api/`): `POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (server-sent events) and `/health`, with bearer tokens and per-token limits. It works on public repositories only, in a scratch clone per run that is deleted afterwards; the agent's changes come back as a `git diff` in the run's status (D-81 to D-83).
 
 ## 4. One core, two front-ends
 
@@ -119,8 +119,8 @@ The CLI and the API are thin layers over the same agent core. The core is a func
 | Concern | CLI | API |
 |---|---|---|
 | Starting a run | `harness run "<task>"` in the current repo | `POST /runs` with a public repo URL and a task, which returns a run id |
-| Events | printed to the terminal as they arrive | streamed to the client over SSE from `GET /runs/{id}/events`, and kept for `GET /runs/{id}` |
-| "Ask" permission | prompts the user on stdin | [ASSUMPTION: auto-deny, or allow only a fixed list of safe tools. Pausing a run until the client approves over HTTP is possible but is an open decision.] |
+| Events | printed to the terminal as they arrive | kept in memory and streamed over SSE from `GET /runs/{id}/events` (any number of readers, resumable with `Last-Event-ID`); `GET /runs/{id}` gives status, final answer and diff |
+| "Ask" permission | prompts the user on stdin | never asks: reading and editing the clone are allowed, `run_tests` exists only if the server turns tests on, everything else is denied (D-82) |
 | Workspace | the user's working tree | a fresh scratch clone, deleted after the run |
 | Model | Gemini or Ollama | Gemini only (no room for Ollama in about 512 MB of RAM) |
 | Safety limits | the user is present and trusts their own repo | auth token, per-token rate limits, timeouts, no secrets visible to the tools |

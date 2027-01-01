@@ -21,6 +21,11 @@ code-search = [
     "tree-sitter-go>=0.25.0",
     "tree-sitter-python>=0.25.0",
 ]
+# The HTTP API (harness serve, M10).
+api = [
+    "fastapi>=0.170",
+    "uvicorn>=0.58",
+]
 
 [project.scripts]
 harness = "harness.cli:main"
@@ -75,7 +80,7 @@ addopts = "-ra"
 
 [dependency-groups]
 dev = [
-    "harness[code-search]",
+    "harness[api,code-search]",
     "mcp>=2.4.1",
     "mypy>=2.4.1",
     "pytest>=9.2.0",

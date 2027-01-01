@@ -89,6 +89,8 @@ uv tool install "harness[code-search] @ git+https://github.com/Lord-OfShadows/Ha
 | `harness mcp` | List the tools of the configured MCP servers |
 | `harness notes` | Show the notes saved for a repository |
 | `harness skills` | List the available skills |
+| `harness eval` | Run the bug-fix evals and grade the results |
+| `harness serve` | Run the HTTP API (see below) |
 
 In a clone, put `uv run` in front of each command.
 
@@ -142,11 +144,27 @@ This is a small set, written by someone who had read the code, so expect somewha
 uv run harness-code-search eval --repo ../gfs evals/retrieval/gfs.json
 ```
 
+## HTTP API
+
+`harness serve` runs the agent behind an HTTP API (install it with `uv sync --extra api`). It only works on public repositories, which it clones into a temporary folder for each run and deletes afterwards. The agent's changes come back as a diff.
+
+```bash
+HARNESS_API_TOKENS=<a long random token> uv run harness serve --port 8000
+curl -X POST localhost:8000/runs -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"repo": "https://github.com/owner/name", "task": "Explain how errors are handled"}'
+curl -N localhost:8000/runs/<id>/events -H "Authorization: Bearer $TOKEN"   # live events (SSE)
+curl localhost:8000/runs/<id> -H "Authorization: Bearer $TOKEN"             # status, answer, diff
+```
+
+Each token may have one run going and 10 runs an hour, and the server runs at most 2 at a time. The agent can't run tests unless `HARNESS_API_RUN_TESTS=1`: that would run the repository's code on the server. Other settings are in `harness/api/config.py`.
+
 ## Safety
 
 - File tools refuse paths outside the repository, including through symlinks.
 - The model can't choose the test command. It can only name a target inside the repository.
-- Environment variables whose names look like secrets are removed before tests or MCP servers start.
+- Environment variables whose names look like secrets are removed before tests start. MCP servers get only basic variables such as `PATH` and the home folder, plus what their config sets.
+- Stopping a test run or an MCP server stops every process it started.
 - **There is no sandbox.** `run_tests` runs the repository's own code on your machine, and `--check` and `--spec` run it without asking each time. Only use Harness on code you trust.
 
 ## Known limitations
@@ -173,6 +191,7 @@ The tests use a scripted model, so they need no API key and use no quota. CI run
 - [x] MCP client and code-search server
 - [x] Memory, skills and context management
 - [x] Planning, self-checks and spec-driven tasks
-- [ ] Evals: how often the agent fixes real bugs
-- [ ] HTTP API and Docker image
+- [x] Evals: how often the agent fixes real bugs
+- [x] HTTP API
+- [ ] Docker image
 - [ ] Hosted demo
