@@ -18,6 +18,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from harness.errors import ToolError
+from harness.process import kill_tree, new_group
 from harness.tools.builtin._paths import resolve_inside
 from harness.tools.registry import Tool
 
@@ -111,17 +112,17 @@ class RunTestsTool(Tool[RunTestsArgs]):
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                **new_group(),
             )
         except OSError as exc:
             raise ToolError(f"could not start {argv[0]!r}: {exc}") from None
         try:
             raw, _ = await asyncio.wait_for(proc.communicate(), self.timeout)
         except TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await kill_tree(proc)
             raise ToolError(f"tests timed out after {self.timeout:g} seconds") from None
         except asyncio.CancelledError:
-            proc.kill()
+            await kill_tree(proc)
             raise
         status = "passed" if proc.returncode == 0 else "failed"
         output = _tail(raw.decode("utf-8", errors="replace").replace("\r\n", "\n").strip())

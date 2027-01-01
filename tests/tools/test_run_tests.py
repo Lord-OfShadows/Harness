@@ -3,6 +3,7 @@
 The commands run the current Python interpreter, so the tests need nothing installed.
 """
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -158,3 +159,15 @@ async def test_status_of_a_silent_passing_run_has_no_summary(tmp_path: Path) -> 
 )
 def test_status_is_none_for_other_text(output: str) -> None:
     assert parse_test_status(output) is None
+
+
+async def test_timeout_kills_processes_the_tests_started(tmp_path: Path) -> None:
+    from tests.test_process import find_child, gone_within, tree_command
+
+    marker = 1061 + os.getpid() % 1000
+    tool = RunTestsTool(tmp_path, TestCommand(tree_command(marker)), timeout=5)
+    run = asyncio.create_task(tool.run(RunTestsArgs()))
+    child = await asyncio.to_thread(find_child, marker)
+    with pytest.raises(ToolError, match="timed out"):
+        await run
+    assert gone_within(child, 10)

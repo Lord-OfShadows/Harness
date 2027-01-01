@@ -67,7 +67,7 @@ Note what the model would see for `fail`: only "Error executing tool fail". The 
 |---|---|---|
 | Concurrency | one request at a time, the reply read inline | a background reader task routes replies to waiting requests by id, so many can be in flight |
 | Server environment | only a short list of safe variables (`HOME`, `PATH`, temp folders, ...) plus the config's `env`; was a denylist until D-79 | the same idea: an allowlist plus the config's `env` |
-| Shutdown | close stdin, wait, then kill the direct child | close stdin, wait, then kill the whole process tree (a job object on Windows) |
+| Shutdown | close stdin, wait, then kill the whole process tree (`taskkill /T` on Windows, the process group elsewhere); only the direct child until D-80 | close stdin, wait, then kill the whole process tree (a job object on Windows) |
 | Server requests (`sampling`, `roots`, `elicitation`) | `ping` is answered; anything else gets `-32601` | handlers can be registered for each |
 | Startup | `initialize` gets a longer timeout (D-49) | no timeout unless the caller sets one |
 

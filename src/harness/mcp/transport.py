@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.errors import McpConnectionError
+from harness.process import kill_tree, new_group
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class StdioTransport:
                 stderr=asyncio.subprocess.PIPE,
                 env=self.env,
                 limit=LINE_LIMIT,
+                **new_group(),
             )
         except OSError as exc:
             raise McpConnectionError(f"can't start MCP server {self.command!r}: {exc}") from None
@@ -125,12 +127,10 @@ class StdioTransport:
         if proc is not None:
             if proc.stdin is not None and not proc.stdin.is_closing():
                 proc.stdin.close()
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), EXIT_GRACE)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
+            # Also after a clean exit: a wrapper (npx, uvx) may leave its server behind.
+            await kill_tree(proc)
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
