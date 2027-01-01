@@ -22,7 +22,9 @@ from harness.tools.builtin.run_tests import (
     parse_test_status,
 )
 
-BUGFIX = Path(__file__).parents[2] / "evals" / "tasks" / "bugfix.json"
+TASKS_DIR = Path(__file__).parents[2] / "evals" / "tasks"
+BUGFIX = TASKS_DIR / "bugfix.json"
+ALL_SETS = sorted(TASKS_DIR.glob("*.json"))
 
 
 def write_set(tmp_path: Path, tasks: list[dict[str, object]], repos: str = "repos") -> Path:
@@ -125,9 +127,20 @@ async def test_fixture_repo_tests_pass_without_a_bug(tmp_path: Path, repo: str) 
     assert await suite_passes(root, task)
 
 
-@pytest.mark.parametrize("task_id", [t.id for t in load_task_set(BUGFIX).tasks])
-async def test_each_planted_bug_makes_the_tests_fail(tmp_path: Path, task_id: str) -> None:
-    task_set = bugfix_tasks()
+@pytest.mark.parametrize(
+    ("set_path", "task_id"),
+    [(path, t.id) for path in ALL_SETS for t in load_task_set(path).tasks],
+    ids=lambda value: value.stem if isinstance(value, Path) else value,
+)
+async def test_each_planted_bug_makes_the_tests_fail(
+    tmp_path: Path, set_path: Path, task_id: str
+) -> None:
+    task_set = load_task_set(set_path)
     (task,) = task_set.select([task_id]).tasks
     root = prepare_workspace(task, task_set.repos_dir, tmp_path / task_id)
     assert not await suite_passes(root, task)
+
+
+def test_task_ids_are_unique_across_sets() -> None:
+    ids = [t.id for path in ALL_SETS for t in load_task_set(path).tasks]
+    assert len(ids) == len(set(ids)) == 20

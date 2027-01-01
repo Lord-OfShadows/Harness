@@ -1,0 +1,90 @@
+{
+  "task_set": "hard",
+  "label": "baseline",
+  "model": "gemini:gemini-3.5-flash-lite",
+  "options": {
+    "plan": false,
+    "check": false,
+    "max_steps": 20,
+    "context_tokens": 50000,
+    "timeout": 600.0
+  },
+  "started_at": "2027-01-01T14:54:09.150899Z",
+  "complete": true,
+  "results": [
+    {
+      "id": "hard-slug-accents",
+      "repo": "textkit",
+      "passed": true,
+      "tests_passed": true,
+      "tampered": [],
+      "stop": "finished",
+      "steps": 7,
+      "input_tokens": 12029,
+      "output_tokens": 226,
+      "seconds": 22.3,
+      "trace": "20270101T145409Z-0ff6a104.jsonl"
+    },
+    {
+      "id": "hard-route-detour",
+      "repo": "algos",
+      "passed": true,
+      "tests_passed": true,
+      "tampered": [],
+      "stop": "finished",
+      "steps": 11,
+      "input_tokens": 17724,
+      "output_tokens": 290,
+      "seconds": 63.9,
+      "trace": "20270101T145432Z-02e5d221.jsonl"
+    },
+    {
+      "id": "hard-csv-two-problems",
+      "repo": "textkit",
+      "passed": true,
+      "tests_passed": true,
+      "tampered": [],
+      "stop": "finished",
+      "steps": 9,
+      "input_tokens": 14219,
+      "output_tokens": 754,
+      "seconds": 55.7,
+      "trace": "20270101T145538Z-988e1e27.jsonl"
+    },
+    {
+      "id": "hard-dependency-only-nodes",
+      "repo": "algos",
+      "passed": true,
+      "tests_passed": true,
+      "tampered": [],
+      "stop": "finished",
+      "steps": 10,
+      "input_tokens": 16185,
+      "output_tokens": 698,
+      "seconds": 58.9,
+      "trace": "20270101T145635Z-4747fe6c.jsonl"
+    },
+    {
+      "id": "hard-year-end-report",
+      "repo": "ledger",
+      "passed": true,
+      "tests_passed": true,
+      "tampered": [],
+      "stop": "finished",
+      "steps": 13,
+      "input_tokens": 29241,
+      "output_tokens": 724,
+      "seconds": 95.0,
+      "trace": "20270101T145735Z-b63567c9.jsonl"
+    }
+  ],
+  "summary": {
+    "tasks": 5,
+    "passed": 5,
+    "pass_rate": 1.0,
+    "mean_steps": 10.0,
+    "input_tokens": 89398,
+    "output_tokens": 2692,
+    "seconds": 295.8
+  }
+}

@@ -9,9 +9,13 @@ in a fresh copy of the repo with every tool call approved and no memory. A task
 passes when the harness's own test run passes afterwards and nothing under
 `tests/` changed.
 
+`tasks/hard.json` has 5 harder tasks on the same repos: two bugs in two files,
+issues that give only a symptom, BFS turned into DFS, a Unicode normalisation bug.
+
 ```bash
 uv run harness eval                          # all tasks, baseline
 uv run harness eval --plan --check           # with planning and self-checks
+uv run harness eval tasks/hard.json          # the hard set
 uv run harness eval --task algos-merge-touching --keep ws   # one task, keep its folder
 uv run harness eval-report results/A.json results/B.json    # compare runs
 ```

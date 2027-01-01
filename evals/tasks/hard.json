@@ -1,0 +1,76 @@
+{
+  "name": "hard",
+  "repos": "../repos",
+  "tasks": [
+    {
+      "id": "hard-slug-accents",
+      "repo": "textkit",
+      "issue": "Slugs drop accented letters instead of keeping their plain form: a post titled \"Café crème\" gets the slug \"caf-crme\".",
+      "bug": [
+        {
+          "path": "textkit/slug.py",
+          "old": "unicodedata.normalize(\"NFKD\", text)",
+          "new": "unicodedata.normalize(\"NFC\", text)"
+        }
+      ]
+    },
+    {
+      "id": "hard-route-detour",
+      "repo": "algos",
+      "issue": "The route planner suggests detours. In our test network, going from a to f it returns a 4-hop route although a 3-hop route exists.",
+      "bug": [
+        {
+          "path": "algos/graph.py",
+          "old": "node = queue.popleft()",
+          "new": "node = queue.pop()"
+        }
+      ]
+    },
+    {
+      "id": "hard-csv-two-problems",
+      "repo": "textkit",
+      "issue": "Two problems with CSV import: files that use semicolons aren't split into fields at all, and a doubled quote inside a quoted field (\"say \"\"hi\"\"\") loses its quote character.",
+      "bug": [
+        {
+          "path": "textkit/csvline.py",
+          "old": "elif char == sep:",
+          "new": "elif char == \",\":"
+        },
+        {
+          "path": "textkit/csvline.py",
+          "old": "field.append('\"')\n                    i += 1\n",
+          "new": "i += 1\n"
+        }
+      ]
+    },
+    {
+      "id": "hard-dependency-only-nodes",
+      "repo": "algos",
+      "issue": "Ordering build steps crashes with KeyError when a step is only ever mentioned as something another step depends on, e.g. {'x': ['y']}.",
+      "bug": [
+        {
+          "path": "algos/graph.py",
+          "old": "nodes = set(graph) | {n for targets in graph.values() for n in targets}",
+          "new": "nodes = set(graph)"
+        }
+      ]
+    },
+    {
+      "id": "hard-year-end-report",
+      "repo": "ledger",
+      "issue": "Our year-end report is wrong in two places: the number of months from November 2025 to February 2026 comes out negative, and 1000.00 at 10% compounded yearly for two years gives 1100.00 instead of 1210.00.",
+      "bug": [
+        {
+          "path": "ledger/period.py",
+          "old": "(end.year - start.year) * 12",
+          "new": "(end.year - start.year)"
+        },
+        {
+          "path": "ledger/money.py",
+          "old": "periods = years * per_year",
+          "new": "periods = per_year"
+        }
+      ]
+    }
+  ]
+}
